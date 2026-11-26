@@ -526,6 +526,284 @@ def analyze_video_deep(path, include_hash=True):
     return result
 
 
+
+@dataclass
+class VideoTimingResult:
+    filename: str
+    time_base: str = ""
+    nominal_fps: float | None = None
+    average_fps: float | None = None
+    effective_fps: float | None = None
+
+    total_frames: int = 0
+    valid_timestamps: int = 0
+    missing_timestamps: int = 0
+
+    repeated_timestamps: int = 0
+    backward_timestamps: int = 0
+    timestamp_fallbacks: int = 0
+
+    first_timestamp: float | None = None
+    last_timestamp: float | None = None
+    presentation_span_seconds: float | None = None
+
+    min_delta_ms: float | None = None
+    max_delta_ms: float | None = None
+    median_delta_ms: float | None = None
+    mean_delta_ms: float | None = None
+    tolerance_ms: float | None = None
+
+    timing_mode: str = "NO VERIFICADO"
+    expected_frames: int | None = None
+    frame_count_matches: bool | None = None
+
+    irregular_intervals: list[int] = field(default_factory=list)
+    temporal_gaps: list[int] = field(default_factory=list)
+    timestamps_seconds: list[float | None] = field(default_factory=list)
+
+    warnings: list[str] = field(default_factory=list)
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def analyze_video_timing(path, expected_frames=None):
+    from statistics import median, mean
+
+    path = Path(path)
+
+    if not path.is_file():
+        raise FileNotFoundError("Archivo no encontrado.")
+
+    if path.suffix.lower() not in (".avi", ".mp4"):
+        raise ValueError("Analisis temporal: solo AVI y MP4.")
+
+    ffprobe = shutil.which("ffprobe")
+
+    if ffprobe is None:
+        raise RuntimeError("FFprobe no disponible.")
+
+    command = [
+        ffprobe,
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-show_streams",
+        "-show_frames",
+        "-show_entries",
+        (
+            "stream=time_base,r_frame_rate,avg_frame_rate:"
+            "frame=pts,best_effort_timestamp,duration"
+        ),
+        "-of", "json",
+        str(path)
+    ]
+
+    completed = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300
+    )
+
+    if completed.returncode != 0 or completed.stderr.strip():
+        raise RuntimeError(
+            "Error al extraer timestamps: "
+            + completed.stderr.strip()[-500:]
+        )
+
+    data = json.loads(completed.stdout)
+    streams = data.get("streams", [])
+    frames = data.get("frames", [])
+
+    if not streams:
+        raise RuntimeError("Stream de video no encontrado.")
+
+    if not frames:
+        raise RuntimeError("No se encontraron fotogramas.")
+
+    stream = streams[0]
+
+    time_base = Fraction(stream["time_base"])
+
+    if time_base <= 0:
+        raise RuntimeError("Time Base invalida.")
+
+    result = VideoTimingResult(
+        filename=path.name,
+        time_base=str(time_base),
+        nominal_fps=_parse_rate(
+            stream.get("r_frame_rate")
+        ),
+        average_fps=_parse_rate(
+            stream.get("avg_frame_rate")
+        ),
+        total_frames=len(frames),
+        expected_frames=expected_frames
+    )
+
+    ticks = []
+
+    for frame in frames:
+
+        value = frame.get("best_effort_timestamp")
+
+        if value is None or value == "N/A":
+            value = frame.get("pts")
+
+            if value is not None and value != "N/A":
+                result.timestamp_fallbacks += 1
+
+        try:
+            ticks.append(int(value))
+
+        except (ValueError, TypeError):
+            ticks.append(None)
+
+    result.timestamps_seconds = [
+        float(t * time_base) if t is not None else None
+        for t in ticks
+    ]
+
+    valid = [t for t in ticks if t is not None]
+
+    result.valid_timestamps = len(valid)
+    result.missing_timestamps = len(ticks) - len(valid)
+
+    if expected_frames is not None:
+        result.frame_count_matches = (
+            len(frames) == expected_frames
+        )
+
+        if not result.frame_count_matches:
+            result.warnings.append(
+                "Conteo temporal diferente al conteo verificado."
+            )
+
+    if valid:
+        result.first_timestamp = float(
+            valid[0] * time_base
+        )
+
+        result.last_timestamp = float(
+            valid[-1] * time_base
+        )
+
+    positive_deltas = []
+
+    for index in range(1, len(ticks)):
+
+        previous = ticks[index - 1]
+        current = ticks[index]
+
+        if previous is None or current is None:
+            continue
+
+        delta = current - previous
+
+        if delta == 0:
+            result.repeated_timestamps += 1
+
+        elif delta < 0:
+            result.backward_timestamps += 1
+
+        else:
+            positive_deltas.append((index, delta))
+
+    if result.missing_timestamps:
+        result.warnings.append(
+            "Existen timestamps ausentes."
+        )
+
+    if result.repeated_timestamps:
+        result.warnings.append(
+            "Existen timestamps repetidos."
+        )
+
+    if result.backward_timestamps:
+        result.warnings.append(
+            "Existen timestamps regresivos."
+        )
+
+    if not positive_deltas:
+        result.timing_mode = "INDETERMINADO"
+        return result
+
+    values = [d for _, d in positive_deltas]
+
+    median_ticks = median(values)
+
+    ms_per_tick = float(time_base * 1000)
+
+    result.min_delta_ms = min(values) * ms_per_tick
+    result.max_delta_ms = max(values) * ms_per_tick
+    result.median_delta_ms = median_ticks * ms_per_tick
+    result.mean_delta_ms = mean(values) * ms_per_tick
+
+    # Tolerancia relativa inicial del 1%.
+    # Solo se admite un tick de tolerancia adicional
+    # cuando la cuantizacion temporal es suficientemente fina.
+
+    tolerance_ticks = median_ticks * 0.01
+
+    if median_ticks >= 10:
+        tolerance_ticks = max(1.0, tolerance_ticks)
+
+    result.tolerance_ms = (
+        tolerance_ticks * ms_per_tick
+    )
+
+    for index, delta in positive_deltas:
+
+        if abs(delta - median_ticks) > tolerance_ticks:
+            result.irregular_intervals.append(index)
+
+        if delta >= median_ticks * 1.5:
+            result.temporal_gaps.append(index)
+
+    if (
+        len(ticks) >= 2
+        and result.missing_timestamps == 0
+        and result.repeated_timestamps == 0
+        and result.backward_timestamps == 0
+    ):
+
+        span = (ticks[-1] - ticks[0]) * time_base
+
+        if span > 0:
+
+            result.presentation_span_seconds = float(span)
+
+            result.effective_fps = float(
+                Fraction(len(ticks) - 1, 1) / span
+            )
+
+    if (
+        result.missing_timestamps
+        or result.repeated_timestamps
+        or result.backward_timestamps
+        or result.frame_count_matches is False
+    ):
+        result.timing_mode = "ANOMALIAS TEMPORALES"
+
+    elif len(positive_deltas) < 2:
+        result.timing_mode = "INDETERMINADO"
+
+    elif result.irregular_intervals:
+        result.timing_mode = "VFR O IRREGULAR"
+
+    else:
+        result.timing_mode = "CFR"
+
+    if result.temporal_gaps:
+        result.warnings.append(
+            "Se detectaron posibles saltos temporales."
+        )
+
+    return result
+
+
 if __name__ == "__main__":
     import argparse
 
