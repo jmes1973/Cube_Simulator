@@ -86,10 +86,10 @@ class CubeSimulator(ctk.CTk):
         self.p4d_clip_duration_var = ctk.StringVar(value=str(self.cfg.get("p4d_clip_duration_s", "2.0")))
         self.p4d_clip_start_var = ctk.StringVar(value=str(self.cfg.get("p4d_clip_start_pct", "50")))
 
-        self.opus_intervals_var = ctk.StringVar(value=str(self.cfg.get("opus_intervals", "225")))
+        self.opus_intervals_var = ctk.StringVar(value="32")
         self.opus_start_var = ctk.StringVar(value=str(self.cfg.get("opus_start_pct", "0")))
         self.opus_end_var = ctk.StringVar(value=str(self.cfg.get("opus_end_pct", "100")))
-        self.opus_size_var = ctk.StringVar(value=str(self.cfg.get("opus_output_size", "255")))
+        self.opus_size_var = ctk.StringVar(value="511")
 
         self.label_titulo = ctk.CTkLabel(self, text="CUBE SIMULATOR", font=("Roboto", 28, "bold"))
         self.label_titulo.pack(pady=(18, 8))
@@ -113,16 +113,16 @@ class CubeSimulator(ctk.CTk):
 
         self.opus_frame = ctk.CTkFrame(self.mode_frame)
         self.opus_frame.pack(fill="x", padx=12, pady=(0, 12))
-        ctk.CTkLabel(self.opus_frame, text="Intervalos (2-225)").grid(row=0, column=0, padx=10, pady=8)
-        ctk.CTkEntry(self.opus_frame, width=70, textvariable=self.opus_intervals_var).grid(row=0, column=1, padx=8, pady=8)
+        ctk.CTkLabel(self.opus_frame, text="Intervalos (2-32)").grid(row=0, column=0, padx=10, pady=8)
+        ctk.CTkOptionMenu(self.opus_frame, width=70, variable=self.opus_intervals_var, values=[str(i) for i in range(2, 33)]).grid(row=0, column=1, padx=8, pady=8)
         ctk.CTkLabel(self.opus_frame, text="Inicio (%)").grid(row=0, column=2, padx=8)
         ctk.CTkEntry(self.opus_frame, width=70, textvariable=self.opus_start_var).grid(row=0, column=3, padx=8)
         ctk.CTkLabel(self.opus_frame, text="Fin (%)").grid(row=0, column=4, padx=8)
         ctk.CTkEntry(self.opus_frame, width=70, textvariable=self.opus_end_var).grid(row=0, column=5, padx=8)
 
-        ctk.CTkLabel(self.opus_frame, text="Lado de salida (px)").grid(row=1, column=0, columnspan=2, padx=10, pady=8, sticky="w")
-        ctk.CTkEntry(self.opus_frame, textvariable=self.opus_size_var, width=100).grid(row=1, column=2, columnspan=2, padx=8, pady=8)
-        ctk.CTkLabel(self.opus_frame, text="255 recomendado; conserva proporcion y rellena bordes").grid(row=1, column=4, columnspan=2, padx=8, pady=8)
+        ctk.CTkLabel(self.opus_frame, text="Resolucion nativa").grid(row=1, column=0, columnspan=2, padx=10, pady=8, sticky="w")
+        ctk.CTkLabel(self.opus_frame, text="511 x 511 px", width=100).grid(row=1, column=2, columnspan=2, padx=8, pady=8)
+        ctk.CTkLabel(self.opus_frame, text="Sin escalado ni relleno").grid(row=1, column=4, columnspan=2, padx=8, pady=8)
 
         self.p4d_frame = ctk.CTkFrame(self.mode_frame)
         self.p4d_frame.pack(fill="x", padx=12, pady=(0, 12))
@@ -465,6 +465,11 @@ class CubeSimulator(ctk.CTk):
         return True
 
     def _on_mode_change(self, selected_mode: str):
+        self.btn_roi.configure(
+            text="2. DEFINIR ROI (511x511)"
+            if selected_mode == MODE_OPUS_4D
+            else "2. DEFINIR RECORTE (ROI)"
+        )
         # Mostrar solamente los controles que corresponden al modo actual.
         # Ocultar el panel inactivo evita que el boton de exportacion quede
         # fuera de la altura visible de la ventana.
@@ -535,6 +540,120 @@ class CubeSimulator(ctk.CTk):
     def _aplicar_anonimizacion(self, frame):
         return apply_anonymization(frame, self.crop_roi, self.mask_rects, self.mask_mode)
 
+    def _select_fixed_opus_roi(self, disp):
+        size = 511
+        height, width = disp.shape[:2]
+
+        if width < size or height < size:
+            messagebox.showerror(
+                "ROI OPUS 4D",
+                f"Imagen original: {width}x{height} px. "
+                "Se requiere un minimo de 511x511 px."
+            )
+            return None
+
+        pos = {
+            "x": (width - size) // 2,
+            "y": (height - size) // 2,
+            "drag": False,
+            "dx": 0,
+            "dy": 0,
+        }
+
+        if self.crop_roi is not None:
+            rx, ry, rw, rh = self.crop_roi
+            if rw == size and rh == size:
+                pos["x"] = max(0, min(rx, width - size))
+                pos["y"] = max(0, min(ry, height - size))
+
+        def move_to(x, y):
+            pos["x"] = max(0, min(int(x), width - size))
+            pos["y"] = max(0, min(int(y), height - size))
+
+        def mouse_callback(event, mx, my, flags, param):
+            if event == cv2.EVENT_LBUTTONDOWN:
+                inside = (
+                    pos["x"] <= mx < pos["x"] + size
+                    and pos["y"] <= my < pos["y"] + size
+                )
+
+                if inside:
+                    pos["dx"] = mx - pos["x"]
+                    pos["dy"] = my - pos["y"]
+                else:
+                    pos["dx"] = size // 2
+                    pos["dy"] = size // 2
+                    move_to(mx - pos["dx"], my - pos["dy"])
+
+                pos["drag"] = True
+
+            elif event == cv2.EVENT_MOUSEMOVE and pos["drag"]:
+                move_to(mx - pos["dx"], my - pos["dy"])
+
+            elif event == cv2.EVENT_LBUTTONUP:
+                if pos["drag"]:
+                    move_to(mx - pos["dx"], my - pos["dy"])
+                pos["drag"] = False
+
+        win = "ROI 511x511 | Enter=OK | Esc=Cancelar"
+
+        cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(win, min(width, 1200),
+                         max(1, int(height * min(width, 1200) / width)))
+        cv2.setMouseCallback(win, mouse_callback)
+
+        try:
+            while True:
+                preview = disp.copy()
+                x, y = pos["x"], pos["y"]
+
+                cv2.rectangle(
+                    preview,
+                    (x, y),
+                    (x + size - 1, y + size - 1),
+                    (0, 255, 0),
+                    2
+                )
+
+                cv2.putText(
+                    preview,
+                    f"511x511 | X:{x} Y:{y}",
+                    (x + 8, y + 24),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    (0, 255, 0),
+                    2
+                )
+
+                cv2.imshow(win, preview)
+                key = cv2.waitKeyEx(20)
+
+                if key in (10, 13):
+                    return (x, y, size, size)
+
+                if key in (27, ord("c"), ord("C")):
+                    return None
+
+                if key in (2424832, 65361):
+                    move_to(x - 1, y)
+                elif key in (2555904, 65363):
+                    move_to(x + 1, y)
+                elif key in (2490368, 65362):
+                    move_to(x, y - 1)
+                elif key in (2621440, 65364):
+                    move_to(x, y + 1)
+
+                if cv2.getWindowProperty(
+                    win, cv2.WND_PROP_VISIBLE
+                ) < 1:
+                    return None
+
+        finally:
+            try:
+                cv2.destroyWindow(win)
+            except cv2.error:
+                pass
+
     def definir_roi(self):
         frame = self._leer_frame_medio()
         if frame is None:
@@ -548,6 +667,21 @@ class CubeSimulator(ctk.CTk):
         elif disp.dtype != np.uint8:
             g = to_uint8_for_display(cv2.cvtColor(disp, cv2.COLOR_BGR2GRAY))
             disp = cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+
+        if self.output_mode_var.get() == MODE_OPUS_4D:
+            roi = self._select_fixed_opus_roi(disp)
+
+            if roi is None:
+                return
+
+            self.crop_roi = roi
+            self.mask_rects = []
+            x, y, w, h = roi
+
+            self._refresh_status(
+                f"ROI nativo: x={x}, y={y}, w={w}, h={h}"
+            )
+            return
 
         win = "Definir ROI (Enter=OK / C=Cancelar)"
         r = cv2.selectROI(win, disp, fromCenter=False, showCrosshair=True)
@@ -741,9 +875,23 @@ class CubeSimulator(ctk.CTk):
         try:
             if self.output_mode_var.get() == MODE_OPUS_4D:
                 intervals = int(self.opus_intervals_var.get())
-                output_dir = os.path.join(self.OUT_DIR, base_sin_ext + f"_opus4d_{intervals:03d}_{self.opus_size_var.get()}px")
-                output_size_text = self.opus_size_var.get()
-                output_size = None if output_size_text.strip().lower() == "original" else int(output_size_text)
+
+                if not 2 <= intervals <= 32:
+                    raise ValueError("Intervalos permitidos: de 2 a 32.")
+
+                if self.crop_roi is None or self.crop_roi[2:] != (511, 511):
+                    messagebox.showwarning(
+                        "ROI obligatorio",
+                        "Defina primero un ROI nativo de 511x511 px."
+                    )
+                    return
+
+                output_dir = os.path.join(
+                    self.OUT_DIR,
+                    base_sin_ext + f"_opus4d_{intervals:03d}_511px_native"
+                )
+
+                output_size = None
                 start_pct = float(self.opus_start_var.get())
                 end_pct = float(self.opus_end_var.get())
                 self._save_preferences()

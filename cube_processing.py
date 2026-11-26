@@ -687,7 +687,7 @@ def prepare_opus4d_intervals(
     crop_roi: tuple[int, int, int, int] | None,
     mask_rects: list[tuple[int, int, int, int]],
     mask_mode: str,
-    interval_count: int = 225,
+    interval_count: int = 32,
     output_size: int | None = None,
     start_pct: float = 0.0,
     end_pct: float = 100.0,
@@ -697,8 +697,19 @@ def prepare_opus4d_intervals(
 
     Temporal source frames are repurposed as spatial slices: not true 4D anatomy.
     """
-    if not 2 <= interval_count <= 225:
-        raise ValueError("Intervalos permitidos: de 2 a 225.")
+    if not 2 <= interval_count <= 32:
+        raise ValueError("Intervalos permitidos: de 2 a 32.")
+
+    if crop_roi is None:
+        raise ValueError("Debe definir un ROI de 511x511 pixeles.")
+
+    x, y, w, h = crop_roi
+
+    if x < 0 or y < 0 or w != 511 or h != 511:
+        raise ValueError("El ROI debe medir exactamente 511x511 pixeles.")
+
+    if output_size is not None:
+        raise ValueError("OPUS 4D nativo no permite escalado.")
     if not (0 <= start_pct < end_pct <= 100):
         raise ValueError("El rango temporal debe cumplir 0 <= inicio < fin <= 100.")
     frames, _, _ = extract_processed_frames(
@@ -708,8 +719,13 @@ def prepare_opus4d_intervals(
     first = int(total * start_pct / 100)
     last = min(total, max(first + 1, int(round(total * end_pct / 100))))
     segment = frames[first:last]
-    if output_size is not None:
-        segment = resize_frames_letterbox(segment, output_size)
+    for index, frame in enumerate(segment):
+        if frame.shape != (511, 511):
+            raise RuntimeError(
+                f"Fotograma {index + first}: "
+                f"dimensiones incorrectas {frame.shape}. "
+                "Se requiere exactamente 511x511."
+            )
     count = len(segment)
     if count < interval_count:
         raise RuntimeError(
@@ -722,10 +738,7 @@ def prepare_opus4d_intervals(
         name = f"Intervalo_{phase + 1:02d}.avi"
         path = os.path.join(output_dir, name)
         shifted = [segment[(z + phase) % count] for z in range(count)]
-        if output_size is not None and output_size % 2:
-            write_clip_odd_mjpeg(path, shifted, fps)
-        else:
-            write_clip(path, shifted, fps)
+        write_clip_odd_mjpeg(path, shifted, fps)
         names.append(name)
         if progress_callback:
             progress_callback((phase + 1) / interval_count)

@@ -1,5 +1,11 @@
 # Cube Simulator
 
+> **Configuracion vigente de OPUS 4D:** ROI nativo fijo de
+> 511 x 511 pixeles, sin escalado ni relleno, con 2 a 32
+> intervalos. Las configuraciones anteriores se conservan
+> como registro historico de experimentacion.
+
+
 Aplicacion de escritorio en Python para convertir videos ecograficos en salidas orientadas a simulacion educativa.
 
 Actualmente el proyecto soporta tres flujos principales:
@@ -152,3 +158,98 @@ Se habilito la entrada manual del lado cuadrado en `OPUS 4D (test)`; valor inici
 **No introducir modificaciones de comportamiento en esta rama para la próxima línea de investigación.** La siguiente etapa consiste en estudiar un generador directo de archivos `.sty` dentro de Cube Simulator, preservando esta implementación funcional como referencia. Se necesitan muestras `.sty` de uno y varios intervalos, los AVI/TXT de entrada, tamaños y encabezados binarios y, preferiblemente, especificación autorizada del formato. No asumir que `.sty` es simple concatenación de AVI.
 
 **Limitaciones vigentes:** previsualización de la app y máscara de difuminación reportadas defectuosas; no corregidas en esta congelación funcional. El nombre de rama es experimental. Para cambios posteriores crear rama independiente.
+
+
+## VALIDACION EXPERIMENTAL - 2026-11-26
+
+### ROI nativo de 511 x 511 pixeles
+
+Rama: `feature/opus4d-native-roi-511`.
+
+Nueva configuracion de referencia para OPUS 4D:
+
+- ROI fijo de 511 x 511 pixeles.
+- Selector movil mediante raton.
+- Ajuste de posicion mediante teclas de direccion.
+- Confirmacion mediante Enter.
+- Cancelacion mediante Escape.
+- Recorte espacial real, sin escalado ni interpolacion.
+- Sin relleno negro adicional.
+- Intervalos permitidos: 2 a 32.
+- Valor inicial: 32 intervalos.
+- Conservacion de los FPS de origen.
+- Codificacion FFmpeg MJPEG yuvj444p.
+- Verificacion de dimensiones exactas del AVI.
+- Exportacion de intervalos AVI y OPUS_Create_4D.txt.
+- FFmpeg instalado y disponible en PATH.
+
+El ROI fijo se aplica exclusivamente al modo OPUS 4D.
+Los otros modos conservan su comportamiento anterior.
+
+### Procedimiento
+
+1. Seleccionar OPUS 4D (test).
+2. Cargar el archivo ecografico original.
+3. Definir el ROI movil de 511 x 511 pixeles.
+4. Aplicar mascaras si corresponde.
+5. Seleccionar entre 2 y 32 intervalos.
+6. Definir el rango temporal.
+7. Preparar OPUS 4D (AVI + TXT).
+8. Importar el TXT mediante Create 4D Volume en OPUS.
+
+La carpeta de salida utiliza el sufijo:
+
+`_opus4d_NNN_511px_native`
+
+### Resultados de validacion
+
+- Selector ROI aprobado visualmente por el usuario.
+- Generacion de 32 intervalos completada.
+- Importacion y visualizacion en OPUS satisfactorias.
+- Sin alerta de memoria insuficiente en el caso probado.
+- Se observa una pequena discontinuidad temporal.
+- Posible causa: falta de correspondencia entre el
+  ultimo y el primer fotograma del video original.
+
+La compatibilidad se limita al caso probado.
+No se garantiza el mismo resultado para todos los videos.
+
+### Limitaciones
+
+- El procesamiento no genera anatomia espacial 4D real.
+- Los intervalos utilizan desplazamientos temporales circulares.
+- Los 32 intervalos no representan necesariamente todo
+  el ciclo temporal con una posicion fija de la sonda.
+- La codificacion MJPEG utiliza compresion con perdida.
+- Los movimientos indeseados del transductor al inicio
+  o al final requieren recorte temporal.
+- La continuidad del ciclo depende del material original.
+- No se han revalidado las limitaciones anteriores de
+  previsualizacion y mascara de difuminacion.
+- Debe verificarse la anonimizaci?n de todos los fotogramas.
+
+### Proxima etapa de desarrollo
+
+Crear una rama independiente:
+
+`feature/opus4d-temporal-editor`
+
+Funciones previstas:
+
+1. Analisis automatico del archivo original.
+2. Deteccion de resolucion, FPS y numero de fotogramas.
+3. Navegacion fotograma a fotograma.
+4. Seleccion precisa del inicio y final.
+5. Comparacion visual de los extremos.
+6. Reproduccion continua en bucle.
+7. Bucle bidireccional opcional (Ping-Pong).
+8. Eliminacion de fotogramas duplicados en los extremos.
+9. Estimacion teorica de memoria.
+10. Exportacion directa sin conversion intermedia.
+
+El modo bidireccional debe ser opcional, debido a que
+la inversion temporal puede alterar la fisiologia
+representada en determinadas secuencias ecograficas.
+
+Preservar esta rama como referencia funcional antes
+de incorporar el editor temporal.
