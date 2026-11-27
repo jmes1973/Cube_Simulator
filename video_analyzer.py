@@ -804,6 +804,285 @@ def analyze_video_timing(path, expected_frames=None):
     return result
 
 
+
+@dataclass
+class IdenticalFrameRun:
+    start_frame: int
+    end_frame: int
+    frame_count: int
+    redundant_frames: int
+
+    start_timestamp: float | None = None
+    end_timestamp: float | None = None
+    presentation_span_seconds: float | None = None
+
+
+@dataclass
+class ExactDuplicateAnalysisResult:
+    filename: str
+
+    total_frames: int = 0
+    comparisons: int = 0
+
+    expected_frames: int | None = None
+    frame_count_matches: bool | None = None
+
+    redundant_frames: int = 0
+    redundant_percentage: float = 0.0
+
+    identical_runs_count: int = 0
+    frames_in_identical_runs: int = 0
+    longest_run_frames: int = 0
+
+    decode_completed: bool = False
+    timing_available: bool = False
+    processing_seconds: float = 0.0
+
+    duplicate_indices: list[int] = field(
+        default_factory=list
+    )
+
+    identical_runs: list[IdenticalFrameRun] = field(
+        default_factory=list
+    )
+
+    warnings: list[str] = field(
+        default_factory=list
+    )
+
+    errors: list[str] = field(
+        default_factory=list
+    )
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def analyze_exact_duplicates(
+    path,
+    expected_frames=None,
+    timing=None
+):
+    import time
+    import cv2
+    import numpy as np
+
+    start = time.perf_counter()
+
+    path = Path(path)
+
+    if not path.is_file():
+        raise FileNotFoundError("Archivo no encontrado.")
+
+    if path.suffix.lower() not in (".avi", ".mp4"):
+        raise ValueError(
+            "Analisis V3.2: solo AVI y MP4."
+        )
+
+    result = ExactDuplicateAnalysisResult(
+        filename=path.name,
+        expected_frames=expected_frames
+    )
+
+    cap = cv2.VideoCapture(str(path))
+
+    if not cap.isOpened():
+        cap.release()
+        raise RuntimeError(
+            "OpenCV no pudo abrir el archivo."
+        )
+
+    previous = None
+    run_start = None
+
+    def register_run(first, last):
+
+        count = last - first + 1
+
+        if count < 2:
+            return
+
+        result.identical_runs.append(
+            IdenticalFrameRun(
+                start_frame=first,
+                end_frame=last,
+                frame_count=count,
+                redundant_frames=count - 1
+            )
+        )
+
+    try:
+
+        while True:
+
+            success, frame = cap.read()
+
+            if not success:
+                result.decode_completed = True
+                break
+
+            if frame is None or frame.size == 0:
+                result.errors.append(
+                    "Fotograma vacio durante la lectura."
+                )
+                break
+
+            index = result.total_frames
+
+            if previous is not None:
+
+                result.comparisons += 1
+
+                identical = (
+                    frame.shape == previous.shape
+                    and frame.dtype == previous.dtype
+                    and np.array_equal(frame, previous)
+                )
+
+                if identical:
+
+                    result.redundant_frames += 1
+
+                    result.duplicate_indices.append(
+                        index
+                    )
+
+                    if run_start is None:
+                        run_start = index - 1
+
+                elif run_start is not None:
+
+                    register_run(
+                        run_start,
+                        index - 1
+                    )
+
+                    run_start = None
+
+            previous = frame.copy()
+
+            result.total_frames += 1
+
+    except Exception as exc:
+
+        result.errors.append(str(exc))
+
+    finally:
+
+        cap.release()
+
+    # Registrar una secuencia identica que llegue
+    # hasta el ultimo fotograma del video.
+
+    if run_start is not None:
+
+        register_run(
+            run_start,
+            result.total_frames - 1
+        )
+
+    if result.total_frames == 0:
+
+        result.decode_completed = False
+
+        result.errors.append(
+            "No se decodificaron fotogramas."
+        )
+
+    if expected_frames is not None:
+
+        result.frame_count_matches = (
+            result.total_frames == expected_frames
+        )
+
+        if not result.frame_count_matches:
+
+            result.decode_completed = False
+
+            result.warnings.append(
+                "Conteo diferente al previamente verificado."
+            )
+
+    if result.total_frames:
+
+        result.redundant_percentage = (
+            100.0
+            * result.redundant_frames
+            / result.total_frames
+        )
+
+    result.identical_runs_count = len(
+        result.identical_runs
+    )
+
+    result.frames_in_identical_runs = sum(
+        run.frame_count
+        for run in result.identical_runs
+    )
+
+    result.longest_run_frames = max(
+        (
+            run.frame_count
+            for run in result.identical_runs
+        ),
+        default=0
+    )
+
+    # Asociar los segmentos con timestamps de V3.1
+    # solamente cuando los conteos son compatibles.
+
+    if timing is not None:
+
+        timestamps = timing.timestamps_seconds
+
+        if (
+            timing.filename == path.name
+            and len(timestamps) == result.total_frames
+            and timing.missing_timestamps == 0
+            and timing.backward_timestamps == 0
+            and timing.repeated_timestamps == 0
+            and result.decode_completed
+        ):
+
+            result.timing_available = True
+
+            for run in result.identical_runs:
+
+                run.start_timestamp = timestamps[
+                    run.start_frame
+                ]
+
+                run.end_timestamp = timestamps[
+                    run.end_frame
+                ]
+
+                run.presentation_span_seconds = (
+                    run.end_timestamp
+                    - run.start_timestamp
+                )
+
+        else:
+
+            result.warnings.append(
+                "No fue posible asociar timestamps "
+                "de forma consistente."
+            )
+
+    if result.redundant_frames:
+
+        result.warnings.append(
+            "Se detectaron fotogramas "
+            "consecutivos exactamente identicos."
+        )
+
+    result.processing_seconds = round(
+        time.perf_counter() - start,
+        3
+    )
+
+    return result
+
+
 if __name__ == "__main__":
     import argparse
 
