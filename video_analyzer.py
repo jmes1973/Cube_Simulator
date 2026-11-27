@@ -2747,6 +2747,591 @@ def analyze_regional_flow(
     return result
 
 
+
+
+# ============================================================
+# V3.5.3 - Sequential video motion analysis
+# ============================================================
+
+@dataclass
+class VideoMotionTransition:
+
+    previous_frame: int
+    current_frame: int
+
+    timestamp_seconds: float | None = None
+    delta_seconds: float | None = None
+
+    temporal_gap: bool | None = None
+
+    optical_flow_seconds: float = 0.0
+    regional_analysis_seconds: float = 0.0
+
+    regional_analysis: RegionalFlowAnalysisResult | None = None
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass
+class VideoMotionAnalysisResult:
+
+    filename: str
+
+    total_frames: int = 0
+    comparisons: int = 0
+
+    expected_frames: int | None = None
+    frame_count_matches: bool | None = None
+
+    source_width: int = 0
+    source_height: int = 0
+
+    analysis_width: int = 0
+    analysis_height: int = 0
+
+    roi: tuple[int, int, int, int] | None = None
+
+    grid_rows: int = 3
+    grid_columns: int = 3
+
+    activity_threshold_px: float = 0.5
+
+    regional_activity_threshold_pct: float = 10.0
+    minimum_valid_percentage: float = 10.0
+
+    optical_flow_config: OpticalFlowConfig | None = None
+
+    decode_completed: bool = False
+    timing_available: bool = False
+
+    temporal_gap_count: int | None = None
+
+    magnitude_mean: float | None = None
+    magnitude_median: float | None = None
+    magnitude_std: float | None = None
+    magnitude_max: float | None = None
+
+    magnitude_max_frame: int | None = None
+
+    active_percentage_mean: float | None = None
+    active_regions_mean: float | None = None
+
+    optical_flow_seconds: float = 0.0
+    regional_analysis_seconds: float = 0.0
+
+    processing_seconds: float = 0.0
+
+    transitions: list[VideoMotionTransition] = field(
+        default_factory=list
+    )
+
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def analyze_video_motion(
+    path,
+    expected_frames: int | None = None,
+    timing: VideoTimingResult | None = None,
+    roi: tuple[int, int, int, int] | None = None,
+    grid_rows: int = 3,
+    grid_columns: int = 3,
+    activity_threshold_px: float = 0.5,
+    regional_activity_threshold_pct: float = 10.0,
+    minimum_valid_percentage: float = 10.0,
+    analysis_mask=None,
+    config: OpticalFlowConfig | None = None
+) -> VideoMotionAnalysisResult:
+
+    import cv2
+    import numpy as np
+    import math
+    import time
+
+    from pathlib import Path
+
+    start = time.perf_counter()
+
+    video_path = Path(path)
+
+    if not video_path.is_file():
+        raise FileNotFoundError(str(video_path))
+
+    if video_path.suffix.lower() not in (".avi", ".mp4"):
+        raise ValueError("Solo se admiten videos AVI y MP4.")
+
+    if expected_frames is not None:
+
+        if (
+            type(expected_frames) is not int
+            or expected_frames < 2
+        ):
+            raise ValueError(
+                "Cantidad esperada de fotogramas invalida."
+            )
+
+    if roi is not None:
+
+        if (
+            not isinstance(roi, (tuple, list))
+            or len(roi) != 4
+            or any(type(v) is not int for v in roi)
+        ):
+            raise ValueError("ROI invalido.")
+
+        x, y, w, h = roi
+
+        if x < 0 or y < 0 or w < 16 or h < 16:
+            raise ValueError("Dimensiones ROI invalidas.")
+
+        roi = tuple(roi)
+
+    if config is None:
+        config = OpticalFlowConfig()
+
+    if not isinstance(config, OpticalFlowConfig):
+        raise TypeError("Configuracion Farneback invalida.")
+
+    result = VideoMotionAnalysisResult(
+
+        filename=video_path.name,
+
+        expected_frames=expected_frames,
+
+        roi=roi,
+
+        grid_rows=grid_rows,
+        grid_columns=grid_columns,
+
+        activity_threshold_px=activity_threshold_px,
+
+        regional_activity_threshold_pct=(
+            regional_activity_threshold_pct
+        ),
+
+        minimum_valid_percentage=(
+            minimum_valid_percentage
+        ),
+
+        optical_flow_config=config
+    )
+
+    timestamps = None
+    gaps = set()
+
+    # Validacion temporal previa al procesamiento.
+
+    if timing is not None:
+
+        values = timing.timestamps_seconds
+
+        valid_timing = (
+
+            timing.filename == video_path.name
+
+            and len(values) >= 2
+
+            and timing.total_frames == len(values)
+
+            and (
+                expected_frames is None
+                or len(values) == expected_frames
+            )
+
+            and timing.repeated_timestamps == 0
+
+            and timing.backward_timestamps == 0
+
+            and all(
+                value is not None
+                and math.isfinite(value)
+                for value in values
+            )
+
+            and all(
+                values[i] > values[i - 1]
+                for i in range(1, len(values))
+            )
+        )
+
+        if valid_timing:
+
+            timestamps = list(values)
+
+            gaps = set(timing.temporal_gaps)
+
+            if any(
+                type(i) is not int
+                or not 1 <= i < len(timestamps)
+                for i in gaps
+            ):
+
+                timestamps = None
+                gaps.clear()
+
+                result.warnings.append(
+                    "Indices de saltos temporales invalidos."
+                )
+
+        else:
+
+            result.warnings.append(
+                "Informacion temporal incompatible."
+            )
+
+    if timestamps is None:
+
+        result.warnings.append(
+            "Sin timestamps verificados. "
+            "Velocidades temporales no calculadas."
+        )
+
+    capture = cv2.VideoCapture(str(video_path))
+
+    previous_gray = None
+
+    try:
+
+        if not capture.isOpened():
+            raise RuntimeError("No se pudo abrir el video.")
+
+        while True:
+
+            success, frame = capture.read()
+
+            if not success:
+
+                result.decode_completed = True
+
+                break
+
+            if (
+                frame is None
+                or frame.size == 0
+                or frame.dtype != np.uint8
+            ):
+                raise ValueError("Fotograma invalido.")
+
+            height, width = frame.shape[:2]
+
+            if result.total_frames == 0:
+
+                result.source_width = width
+                result.source_height = height
+
+            elif (
+                width != result.source_width
+                or height != result.source_height
+            ):
+                raise ValueError(
+                    "Cambio de dimensiones durante el video."
+                )
+
+            if roi is not None:
+
+                x, y, w, h = roi
+
+                if x + w > width or y + h > height:
+                    raise ValueError("ROI fuera de la imagen.")
+
+                frame = frame[y:y+h, x:x+w]
+
+            if frame.ndim == 2:
+
+                gray = frame
+
+            elif frame.ndim == 3 and frame.shape[2] == 3:
+
+                gray = cv2.cvtColor(
+                    frame,
+                    cv2.COLOR_BGR2GRAY
+                )
+
+            elif frame.ndim == 3 and frame.shape[2] == 4:
+
+                gray = cv2.cvtColor(
+                    frame,
+                    cv2.COLOR_BGRA2GRAY
+                )
+
+            else:
+
+                raise ValueError(
+                    "Formato de fotograma no soportado."
+                )
+
+            gray = np.ascontiguousarray(gray)
+
+            if min(gray.shape) < 16:
+
+                raise ValueError(
+                    "Imagen demasiado pequena para Farneback."
+                )
+
+            if result.total_frames == 0:
+
+                result.analysis_height = gray.shape[0]
+                result.analysis_width = gray.shape[1]
+
+            current_index = result.total_frames
+
+            result.total_frames += 1
+
+            if previous_gray is not None:
+
+                timestamp = None
+                delta = None
+                temporal_gap = None
+
+                if (
+                    timestamps is not None
+                    and current_index < len(timestamps)
+                ):
+
+                    timestamp = timestamps[current_index]
+
+                    delta = (
+                        timestamp
+                        - timestamps[current_index - 1]
+                    )
+
+                    temporal_gap = current_index in gaps
+
+                flow_start = time.perf_counter()
+
+                flow = calculate_dense_optical_flow(
+                    previous_gray,
+                    gray,
+                    config=config
+                )
+
+                flow_seconds = (
+                    time.perf_counter() - flow_start
+                )
+
+                regional_start = time.perf_counter()
+
+                regional = analyze_regional_flow(
+
+                    flow,
+
+                    grid_rows=grid_rows,
+                    grid_columns=grid_columns,
+
+                    activity_threshold_px=(
+                        activity_threshold_px
+                    ),
+
+                    regional_activity_threshold_pct=(
+                        regional_activity_threshold_pct
+                    ),
+
+                    minimum_valid_percentage=(
+                        minimum_valid_percentage
+                    ),
+
+                    delta_seconds=delta,
+
+                    analysis_mask=analysis_mask
+                )
+
+                regional_seconds = (
+                    time.perf_counter() - regional_start
+                )
+
+                transition = VideoMotionTransition(
+
+                    previous_frame=current_index - 1,
+                    current_frame=current_index,
+
+                    timestamp_seconds=timestamp,
+                    delta_seconds=delta,
+
+                    temporal_gap=temporal_gap,
+
+                    optical_flow_seconds=flow_seconds,
+
+                    regional_analysis_seconds=(
+                        regional_seconds
+                    ),
+
+                    regional_analysis=regional
+                )
+
+                result.transitions.append(transition)
+
+                result.optical_flow_seconds += flow_seconds
+
+                result.regional_analysis_seconds += (
+                    regional_seconds
+                )
+
+                del flow
+
+            previous_gray = gray.copy()
+
+    except Exception as exc:
+
+        result.decode_completed = False
+
+        result.errors.append(
+            f"{type(exc).__name__}: {exc}"
+        )
+
+    finally:
+
+        capture.release()
+
+    result.comparisons = len(result.transitions)
+
+    if result.total_frames < 2:
+
+        result.decode_completed = False
+
+        result.errors.append(
+            "Se requieren al menos dos fotogramas."
+        )
+
+    if expected_frames is not None:
+
+        result.frame_count_matches = (
+            result.total_frames == expected_frames
+        )
+
+        if not result.frame_count_matches:
+
+            result.decode_completed = False
+
+            result.errors.append(
+                "Cantidad de fotogramas diferente "
+                "a la esperada."
+            )
+
+    if result.comparisons != max(
+        0,
+        result.total_frames - 1
+    ):
+
+        result.decode_completed = False
+
+        result.errors.append(
+            "Perfil temporal de movimiento incompleto."
+        )
+
+    # Confirmar correspondencia temporal definitiva.
+
+    result.timing_available = (
+
+        timestamps is not None
+
+        and len(timestamps) == result.total_frames
+
+        and result.decode_completed
+    )
+
+    if result.timing_available:
+
+        result.temporal_gap_count = sum(
+            t.temporal_gap is True
+            for t in result.transitions
+        )
+
+    else:
+
+        if timestamps is not None:
+
+            result.warnings.append(
+                "Asociacion temporal descartada "
+                "por decodificacion incompleta "
+                "o cantidad de fotogramas incompatible."
+            )
+
+        # Evitar conservar velocidades asociadas
+        # a timestamps cuya correspondencia no se confirmo.
+
+        for transition in result.transitions:
+
+            transition.timestamp_seconds = None
+            transition.delta_seconds = None
+            transition.temporal_gap = None
+
+            regional = transition.regional_analysis
+
+            metrics_list = [regional.global_metrics]
+
+            metrics_list.extend(
+                cell.metrics
+                for cell in regional.regions
+                if cell.metrics is not None
+            )
+
+            for metrics in metrics_list:
+
+                metrics.delta_seconds = None
+                metrics.mean_speed_px_s = None
+                metrics.median_speed_px_s = None
+                metrics.p95_speed_px_s = None
+
+    if result.transitions:
+
+        magnitudes = np.array(
+
+            [
+                t.regional_analysis.global_metrics.magnitude_mean
+                for t in result.transitions
+            ],
+
+            dtype=np.float64
+        )
+
+        result.magnitude_mean = float(np.mean(magnitudes))
+
+        result.magnitude_median = float(
+            np.median(magnitudes)
+        )
+
+        result.magnitude_std = float(np.std(magnitudes))
+
+        result.magnitude_max = float(np.max(magnitudes))
+
+        peak = int(np.argmax(magnitudes))
+
+        result.magnitude_max_frame = (
+            result.transitions[peak].current_frame
+        )
+
+        result.active_percentage_mean = float(
+
+            np.mean([
+
+                t.regional_analysis.global_metrics.active_percentage
+
+                for t in result.transitions
+            ])
+        )
+
+        result.active_regions_mean = float(
+
+            np.mean([
+
+                t.regional_analysis.active_regions
+
+                for t in result.transitions
+            ])
+        )
+
+    result.processing_seconds = round(
+        time.perf_counter() - start,
+        6
+    )
+
+    return result
+
+
 if __name__ == "__main__":
     import argparse
 
