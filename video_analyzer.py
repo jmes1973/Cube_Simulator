@@ -1083,6 +1083,322 @@ def analyze_exact_duplicates(
     return result
 
 
+
+
+@dataclass
+class VisualDifferenceAnalysisResult:
+
+    filename: str
+
+    total_frames: int = 0
+    comparisons: int = 0
+
+    expected_frames: int | None = None
+    frame_count_matches: bool | None = None
+
+    source_width: int = 0
+    source_height: int = 0
+
+    analysis_width: int = 0
+    analysis_height: int = 0
+
+    roi: tuple[int, int, int, int] | None = None
+
+    mae_min: float | None = None
+    mae_max: float | None = None
+    mae_mean: float | None = None
+    mae_median: float | None = None
+    mae_std: float | None = None
+    mae_mad: float | None = None
+
+    mae_p90: float | None = None
+    mae_p95: float | None = None
+    mae_p99: float | None = None
+
+    mae_max_frame: int | None = None
+    mae_mean_percentage: float | None = None
+
+    zero_difference_pairs: int = 0
+
+    decode_completed: bool = False
+    timing_available: bool = False
+
+    processing_seconds: float = 0.0
+
+    mae_values: list[float] = field(
+        default_factory=list
+    )
+
+    frame_indices: list[int] = field(
+        default_factory=list
+    )
+
+    timestamps_seconds: list[float] = field(
+        default_factory=list
+    )
+
+    warnings: list[str] = field(
+        default_factory=list
+    )
+
+    errors: list[str] = field(
+        default_factory=list
+    )
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def analyze_visual_differences(
+    path,
+    expected_frames=None,
+    timing=None,
+    roi=None
+):
+
+    import time
+    import cv2
+    import numpy as np
+
+    start = time.perf_counter()
+
+    path = Path(path)
+
+    if not path.is_file():
+        raise FileNotFoundError("Archivo no encontrado.")
+
+    if path.suffix.lower() not in (".avi", ".mp4"):
+        raise ValueError("V3.3: solo AVI y MP4.")
+
+    if roi is not None:
+
+        if len(roi) != 4:
+            raise ValueError("ROI requiere x, y, ancho y alto.")
+
+        if not all(isinstance(v, int) for v in roi):
+            raise ValueError("ROI requiere valores enteros.")
+
+        x, y, w, h = roi
+
+        if x < 0 or y < 0 or w <= 0 or h <= 0:
+            raise ValueError("ROI invalido.")
+
+    result = VisualDifferenceAnalysisResult(
+        filename=path.name,
+        expected_frames=expected_frames,
+        roi=roi
+    )
+
+    cap = cv2.VideoCapture(str(path))
+
+    if not cap.isOpened():
+
+        cap.release()
+
+        raise RuntimeError(
+            "OpenCV no pudo abrir el archivo."
+        )
+
+    previous = None
+
+    try:
+
+        while True:
+
+            success, frame = cap.read()
+
+            if not success:
+
+                result.decode_completed = True
+                break
+
+            if frame is None or frame.size == 0:
+
+                raise RuntimeError("Fotograma vacio.")
+
+            if frame.dtype != np.uint8:
+
+                raise RuntimeError(
+                    "Se esperaba una imagen de 8 bits."
+                )
+
+            height, width = frame.shape[:2]
+
+            if result.total_frames == 0:
+
+                result.source_width = width
+                result.source_height = height
+
+            elif (
+                width != result.source_width
+                or height != result.source_height
+            ):
+
+                raise RuntimeError(
+                    "Cambio de dimensiones durante la lectura."
+                )
+
+            if roi is not None:
+
+                x, y, w, h = roi
+
+                if x + w > width or y + h > height:
+
+                    raise ValueError(
+                        "ROI fuera de los limites de imagen."
+                    )
+
+                frame = frame[y:y+h, x:x+w]
+
+            if frame.ndim == 2:
+
+                gray = frame
+
+            elif frame.ndim == 3 and frame.shape[2] == 3:
+
+                gray = cv2.cvtColor(
+                    frame,
+                    cv2.COLOR_BGR2GRAY
+                )
+
+            elif frame.ndim == 3 and frame.shape[2] == 4:
+
+                gray = cv2.cvtColor(
+                    frame,
+                    cv2.COLOR_BGRA2GRAY
+                )
+
+            else:
+
+                raise RuntimeError(
+                    "Formato de imagen no soportado."
+                )
+
+            result.analysis_height = gray.shape[0]
+            result.analysis_width = gray.shape[1]
+
+            index = result.total_frames
+
+            if previous is not None:
+
+                difference = cv2.absdiff(
+                    gray,
+                    previous
+                )
+
+                mae = float(
+                    cv2.mean(difference)[0]
+                )
+
+                result.mae_values.append(mae)
+                result.frame_indices.append(index)
+
+                result.comparisons += 1
+
+                if mae == 0.0:
+
+                    result.zero_difference_pairs += 1
+
+            previous = gray.copy()
+
+            result.total_frames += 1
+
+    except Exception as exc:
+
+        result.decode_completed = False
+        result.errors.append(str(exc))
+
+    finally:
+
+        cap.release()
+
+    if result.total_frames < 2:
+
+        result.decode_completed = False
+
+        result.errors.append(
+            "Fotogramas insuficientes para comparar."
+        )
+
+    if expected_frames is not None:
+
+        result.frame_count_matches = (
+            result.total_frames == expected_frames
+        )
+
+        if not result.frame_count_matches:
+
+            result.decode_completed = False
+
+            result.warnings.append(
+                "Conteo diferente al previamente verificado."
+            )
+
+    if result.mae_values:
+
+        values = np.asarray(
+            result.mae_values,
+            dtype=np.float64
+        )
+
+        median = float(np.median(values))
+
+        result.mae_min = float(np.min(values))
+        result.mae_max = float(np.max(values))
+        result.mae_mean = float(np.mean(values))
+        result.mae_median = median
+        result.mae_std = float(np.std(values))
+
+        result.mae_mad = float(
+            np.median(np.abs(values - median))
+        )
+
+        result.mae_p90 = float(np.percentile(values, 90))
+        result.mae_p95 = float(np.percentile(values, 95))
+        result.mae_p99 = float(np.percentile(values, 99))
+
+        result.mae_max_frame = result.frame_indices[
+            int(np.argmax(values))
+        ]
+
+        result.mae_mean_percentage = (
+            result.mae_mean / 255.0 * 100.0
+        )
+
+    if timing is not None:
+
+        timestamps = timing.timestamps_seconds
+
+        if (
+            timing.filename == path.name
+            and len(timestamps) == result.total_frames
+            and all(t is not None for t in timestamps)
+            and timing.backward_timestamps == 0
+            and timing.repeated_timestamps == 0
+            and result.decode_completed
+        ):
+
+            result.timing_available = True
+
+            result.timestamps_seconds = [
+                timestamps[index]
+                for index in result.frame_indices
+            ]
+
+        else:
+
+            result.warnings.append(
+                "No fue posible asociar timestamps."
+            )
+
+    result.processing_seconds = round(
+        time.perf_counter() - start,
+        3
+    )
+
+    return result
+
+
 if __name__ == "__main__":
     import argparse
 
