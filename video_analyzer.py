@@ -3332,6 +3332,1181 @@ def analyze_video_motion(
     return result
 
 
+
+
+# ============================================================
+# V3.5.4a - INTEGRACION MULTIDIMENSIONAL
+# ============================================================
+
+
+@dataclass
+class IntegratedVideoTransition:
+
+    previous_frame: int
+    current_frame: int
+
+    timestamp_seconds: float
+    delta_seconds: float
+    temporal_gap: bool
+
+    exact_duplicate: bool
+    zero_visual_difference: bool
+
+    mae: float
+    mae_excess: float
+    robust_z: float | None
+
+    visual_candidate: bool
+    visual_severity: str | None
+
+    magnitude_mean: float
+    magnitude_median: float
+    magnitude_p95: float
+
+    mean_dx: float
+    mean_dy: float
+
+    predominant_direction_deg: float | None
+    vector_coherence: float | None
+    active_vector_coherence: float | None
+
+    active_percentage: float
+
+    active_regions: int
+    valid_regions: int
+    total_regions: int
+
+    dominant_region_id: int | None
+    interregional_direction_coherence: float | None
+
+    mean_speed_px_s: float
+    median_speed_px_s: float
+    p95_speed_px_s: float
+
+    regional_analysis: RegionalFlowAnalysisResult
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass
+class IntegratedVideoAnalysisResult:
+
+    filename: str
+
+    total_frames: int = 0
+    comparisons: int = 0
+
+    source_width: int = 0
+    source_height: int = 0
+
+    analysis_width: int = 0
+    analysis_height: int = 0
+
+    roi: tuple[int, int, int, int] | None = None
+
+    grid_rows: int = 0
+    grid_columns: int = 0
+
+    timing_mode: str | None = None
+    effective_fps: float | None = None
+
+    statistical_method: str | None = None
+
+    mae_median: float | None = None
+    mae_mad: float | None = None
+
+    exact_duplicate_count: int = 0
+    zero_visual_difference_count: int = 0
+    visual_candidate_count: int = 0
+    temporal_gap_count: int = 0
+
+    duplicate_visual_overlap_count: int = 0
+    visual_temporal_overlap_count: int = 0
+
+    integration_completed: bool = False
+    processing_seconds: float = 0.0
+
+    transitions: list[IntegratedVideoTransition] = field(
+        default_factory=list
+    )
+
+    warnings: list[str] = field(
+        default_factory=list
+    )
+
+    errors: list[str] = field(
+        default_factory=list
+    )
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def integrate_video_analysis(
+    timing: VideoTimingResult,
+    duplicates: ExactDuplicateAnalysisResult,
+    visual: VisualDifferenceAnalysisResult,
+    discontinuities: VisualDiscontinuityAnalysisResult,
+    motion: VideoMotionAnalysisResult
+) -> IntegratedVideoAnalysisResult:
+
+    import math
+    import time
+    import copy
+    import numpy as np
+
+    start = time.perf_counter()
+
+    expected_types = (
+        (timing, VideoTimingResult),
+        (duplicates, ExactDuplicateAnalysisResult),
+        (visual, VisualDifferenceAnalysisResult),
+        (
+            discontinuities,
+            VisualDiscontinuityAnalysisResult
+        ),
+        (motion, VideoMotionAnalysisResult)
+    )
+
+    for value, expected_type in expected_types:
+
+        if not isinstance(value, expected_type):
+            raise TypeError(
+                f"Se esperaba {expected_type.__name__}."
+            )
+
+    result = IntegratedVideoAnalysisResult(
+        filename=timing.filename
+    )
+
+    def require(condition, message):
+
+        if not condition:
+            raise ValueError(message)
+
+    def finite(value):
+
+        return (
+            value is not None
+            and math.isfinite(value)
+        )
+
+    def close(a, b):
+
+        return (
+            finite(a)
+            and finite(b)
+            and math.isclose(
+                a, b,
+                rel_tol=1e-8,
+                abs_tol=1e-9
+            )
+        )
+
+    def valid_indices(values, count):
+
+        return (
+            all(
+                type(i) is int
+                and 1 <= i < count
+                for i in values
+            )
+            and len(values) == len(set(values))
+        )
+
+    def valid_coherence(value):
+
+        return (
+            value is None
+            or (
+                finite(value)
+                and 0 <= value <= 1
+            )
+        )
+
+    def valid_direction(value):
+
+        return (
+            value is None
+            or (
+                finite(value)
+                and 0 <= value < 360
+            )
+        )
+
+    def validate_metrics(metrics, delta):
+
+        require(
+            metrics is not None,
+            "I15: Metricas de flujo ausentes."
+        )
+
+        magnitudes = [
+            metrics.magnitude_min,
+            metrics.magnitude_mean,
+            metrics.magnitude_median,
+            metrics.magnitude_p95,
+            metrics.magnitude_max
+        ]
+
+        require(
+            all(
+                finite(v) and v >= 0
+                for v in magnitudes
+            ),
+            "I15: Magnitudes invalidas."
+        )
+
+        require(
+            metrics.magnitude_min
+            <= metrics.magnitude_mean
+            <= metrics.magnitude_max,
+            "I15: Magnitud media fuera de rango."
+        )
+
+        require(
+            metrics.magnitude_min
+            <= metrics.magnitude_median
+            <= metrics.magnitude_p95
+            <= metrics.magnitude_max,
+            "I15: Percentiles inconsistentes."
+        )
+
+        require(
+            finite(metrics.mean_dx)
+            and finite(metrics.mean_dy),
+            "I15: Componentes vectoriales invalidas."
+        )
+
+        require(
+            valid_direction(
+                metrics.predominant_direction_deg
+            ),
+            "I15: Direccion vectorial invalida."
+        )
+
+        require(
+            valid_coherence(
+                metrics.vector_coherence
+            )
+            and valid_coherence(
+                metrics.active_vector_coherence
+            ),
+            "I15: Coherencia invalida."
+        )
+
+        require(
+            metrics.analyzed_pixels > 0
+            and 0 <= metrics.active_pixels
+            <= metrics.analyzed_pixels,
+            "I15: Conteo de pixeles activos invalido."
+        )
+
+        require(
+            close(
+                metrics.active_percentage,
+                100.0 * metrics.active_pixels
+                / metrics.analyzed_pixels
+            ),
+            "I15: Porcentaje de actividad inconsistente."
+        )
+
+        require(
+            close(metrics.delta_seconds, delta),
+            "I11: Delta de metricas incompatible."
+        )
+
+        speed_pairs = (
+            (
+                metrics.mean_speed_px_s,
+                metrics.magnitude_mean
+            ),
+            (
+                metrics.median_speed_px_s,
+                metrics.magnitude_median
+            ),
+            (
+                metrics.p95_speed_px_s,
+                metrics.magnitude_p95
+            )
+        )
+
+        for speed, magnitude in speed_pairs:
+
+            require(
+                close(speed, magnitude / delta),
+                "I15: Velocidad inconsistente."
+            )
+
+    try:
+
+        # ----------------------------------------------------
+        # I01 - IDENTIDAD NOMINAL
+        # ----------------------------------------------------
+
+        analyses = (
+            duplicates,
+            visual,
+            discontinuities,
+            motion
+        )
+
+        require(
+            bool(timing.filename)
+            and all(
+                a.filename == timing.filename
+                for a in analyses
+            ),
+            "I01: Nombres de archivo incompatibles."
+        )
+
+        # ----------------------------------------------------
+        # I02 / I03 - FOTOGRAMAS Y TRANSICIONES
+        # ----------------------------------------------------
+
+        count = timing.total_frames
+
+        require(
+            type(count) is int and count >= 2,
+            "I02: Conteo temporal insuficiente."
+        )
+
+        require(
+            all(
+                a.total_frames == count
+                for a in analyses
+            ),
+            "I02: Conteos de fotogramas incompatibles."
+        )
+
+        comparisons = count - 1
+
+        require(
+            all(
+                a.comparisons == comparisons
+                for a in analyses
+            ),
+            "I03: Conteos de transiciones incompatibles."
+        )
+
+        require(
+            len(visual.mae_values) == comparisons
+            and len(motion.transitions) == comparisons,
+            "I03: Longitud de perfiles incompatible."
+        )
+
+        # ----------------------------------------------------
+        # I04 - SECUENCIA DE INDICES
+        # ----------------------------------------------------
+
+        expected_indices = list(range(1, count))
+
+        require(
+            list(visual.frame_indices)
+            == expected_indices,
+            "I04: Indices MAE incompatibles."
+        )
+
+        require(
+            all(
+                t.previous_frame == i
+                and t.current_frame == i + 1
+                for i, t in enumerate(
+                    motion.transitions
+                )
+            ),
+            "I04: Indices de movimiento incompatibles."
+        )
+
+        # ----------------------------------------------------
+        # I05 / I06 - ESTADO DE ANALISIS
+        # ----------------------------------------------------
+
+        require(
+            all(
+                a.decode_completed
+                for a in (
+                    duplicates,
+                    visual,
+                    motion
+                )
+            ),
+            "I05: Decodificacion incompleta."
+        )
+
+        require(
+            all(
+                a.frame_count_matches is not False
+                for a in (
+                    timing,
+                    duplicates,
+                    visual,
+                    motion
+                )
+            ),
+            "I05: Discrepancia de fotogramas."
+        )
+
+        require(
+            all(
+                not a.errors
+                for a in analyses
+            ),
+            "I06: Existen errores previos."
+        )
+
+        # ----------------------------------------------------
+        # I07 / I08 - GEOMETRIA Y ROI
+        # ----------------------------------------------------
+
+        require(
+            visual.source_width == motion.source_width
+            and visual.source_height == motion.source_height
+            and visual.source_width > 0
+            and visual.source_height > 0,
+            "I07: Dimensiones originales incompatibles."
+        )
+
+        require(
+            visual.analysis_width == motion.analysis_width
+            and visual.analysis_height == motion.analysis_height
+            and visual.analysis_width > 0
+            and visual.analysis_height > 0,
+            "I08: Dimensiones de analisis incompatibles."
+        )
+
+        def normalize_roi(value):
+
+            return (
+                tuple(value)
+                if value is not None
+                else None
+            )
+
+        roi = normalize_roi(visual.roi)
+
+        require(
+            roi == normalize_roi(motion.roi)
+            and roi == normalize_roi(discontinuities.roi),
+            "I08: ROI incompatibles."
+        )
+
+        width = visual.analysis_width
+        height = visual.analysis_height
+
+        if roi is None:
+
+            require(
+                width == visual.source_width
+                and height == visual.source_height,
+                "I08: Geometria completa inconsistente."
+            )
+
+        else:
+
+            require(
+                len(roi) == 4
+                and all(type(v) is int for v in roi),
+                "I08: ROI invalido."
+            )
+
+            x, y, w, h = roi
+
+            require(
+                x >= 0 and y >= 0
+                and w == width
+                and h == height
+                and x + w <= visual.source_width
+                and y + h <= visual.source_height,
+                "I08: ROI fuera de limites."
+            )
+
+        pixels = width * height
+
+        # ----------------------------------------------------
+        # I10 / I11 / I12 - REFERENCIA TEMPORAL
+        # ----------------------------------------------------
+
+        timestamps = list(
+            timing.timestamps_seconds
+        )
+
+        require(
+            len(timestamps) == count
+            and timing.valid_timestamps == count
+            and timing.missing_timestamps == 0
+            and timing.repeated_timestamps == 0
+            and timing.backward_timestamps == 0
+            and all(finite(t) for t in timestamps),
+            "I10: Timestamps invalidos."
+        )
+
+        require(
+            all(
+                timestamps[i] > timestamps[i - 1]
+                for i in expected_indices
+            ),
+            "I10: Timestamps no crecientes."
+        )
+
+        require(
+            all(
+                a.timing_available
+                for a in analyses
+            ),
+            "I10: Informacion temporal incompleta."
+        )
+
+        require(
+            len(visual.timestamps_seconds)
+            == comparisons,
+            "I10: Perfil temporal MAE incompleto."
+        )
+
+        require(
+            valid_indices(
+                timing.temporal_gaps,
+                count
+            ),
+            "I12: Indices de saltos invalidos."
+        )
+
+        gap_indices = set(
+            timing.temporal_gaps
+        )
+
+        require(
+            valid_indices(
+                discontinuities.temporal_gap_indices,
+                count
+            )
+            and set(
+                discontinuities.temporal_gap_indices
+            ) == gap_indices,
+            "I12: Saltos visuales incompatibles."
+        )
+
+        require(
+            motion.temporal_gap_count
+            == len(gap_indices),
+            "I12: Conteo de saltos incompatible."
+        )
+
+        # ----------------------------------------------------
+        # I13 - REDUNDANCIA EXACTA
+        # ----------------------------------------------------
+
+        require(
+            valid_indices(
+                duplicates.duplicate_indices,
+                count
+            ),
+            "I13: Indices redundantes invalidos."
+        )
+
+        duplicate_indices = set(
+            duplicates.duplicate_indices
+        )
+
+        require(
+            duplicates.redundant_frames
+            == len(duplicate_indices),
+            "I13: Conteo redundante incompatible."
+        )
+
+        mae_values = [
+            float(v)
+            for v in visual.mae_values
+        ]
+
+        require(
+            all(
+                finite(v) and 0 <= v <= 255
+                for v in mae_values
+            ),
+            "I15: Valores MAE invalidos."
+        )
+
+        zero_indices = {
+            i
+            for i, value in enumerate(
+                mae_values, 1
+            )
+            if value == 0
+        }
+
+        require(
+            len(zero_indices)
+            == visual.zero_difference_pairs,
+            "I13: Conteo MAE cero incompatible."
+        )
+
+        require(
+            duplicate_indices.issubset(
+                zero_indices
+            ),
+            "I13: Redundancia exacta con MAE no nulo."
+        )
+
+        # ----------------------------------------------------
+        # I14 - DISCONTINUIDADES VISUALES
+        # ----------------------------------------------------
+
+        median = float(np.median(mae_values))
+
+        mad = float(
+            np.median(
+                np.abs(
+                    np.asarray(mae_values) - median
+                )
+            )
+        )
+
+        require(
+            close(median, visual.mae_median)
+            and close(mad, visual.mae_mad)
+            and close(
+                median,
+                discontinuities.mae_median
+            )
+            and close(
+                mad,
+                discontinuities.mae_mad
+            ),
+            "I14: Estadisticas MAE incompatibles."
+        )
+
+        expected_method = (
+            "ROBUST_Z"
+            if mad > 0
+            else "ZERO_MAD_FALLBACK"
+        )
+
+        require(
+            discontinuities.statistical_method
+            == expected_method,
+            "I14: Metodo estadistico incompatible."
+        )
+
+        moderate = discontinuities.moderate_threshold
+        high = discontinuities.high_threshold
+        very_high = discontinuities.very_high_threshold
+        floor = discontinuities.minimum_mae_excess
+
+        require(
+            all(
+                finite(v)
+                for v in (
+                    moderate,
+                    high,
+                    very_high,
+                    floor
+                )
+            )
+            and 0 < moderate < high < very_high
+            and 0 <= floor <= 255,
+            "I14: Umbrales estadisticos invalidos."
+        )
+
+        events = {}
+
+        for event in discontinuities.events:
+
+            i = event.current_frame
+
+            require(
+                type(i) is int
+                and 1 <= i < count
+                and i not in events
+                and event.previous_frame == i - 1,
+                "I14: Indice de evento invalido."
+            )
+
+            events[i] = event
+
+        require(
+            len(events)
+            == discontinuities.candidate_count,
+            "I14: Conteo de eventos incompatible."
+        )
+
+        severity_counts = {
+            "MODERATE": 0,
+            "HIGH": 0,
+            "VERY_HIGH": 0,
+            "UNCLASSIFIED": 0
+        }
+
+        integrated = []
+
+        # ----------------------------------------------------
+        # INTEGRACION POR TRANSICION
+        # ----------------------------------------------------
+
+        for i in expected_indices:
+
+            index = i - 1
+
+            transition = motion.transitions[index]
+
+            timestamp = timestamps[i]
+
+            delta = (
+                timestamp - timestamps[i - 1]
+            )
+
+            gap = i in gap_indices
+
+            require(
+                finite(delta) and delta > 0,
+                f"I11: Delta invalido en F{i}."
+            )
+
+            require(
+                close(
+                    visual.timestamps_seconds[index],
+                    timestamp
+                )
+                and close(
+                    transition.timestamp_seconds,
+                    timestamp
+                ),
+                f"I10: Timestamp incompatible en F{i}."
+            )
+
+            require(
+                close(
+                    transition.delta_seconds,
+                    delta
+                ),
+                f"I11: Delta incompatible en F{i}."
+            )
+
+            require(
+                transition.temporal_gap is gap,
+                f"I12: Salto incompatible en F{i}."
+            )
+
+            regional = transition.regional_analysis
+
+            require(
+                regional is not None,
+                f"I09: Analisis regional ausente en F{i}."
+            )
+
+            metrics = regional.global_metrics
+
+            require(
+                metrics is not None,
+                f"I09: Flujo global ausente en F{i}."
+            )
+
+            # I09 - MISMA AREA ESPACIAL
+
+            require(
+                regional.width == width
+                and regional.height == height
+                and regional.total_pixels == pixels
+                and regional.analyzed_pixels == pixels
+                and regional.excluded_pixels == 0
+                and metrics.width == width
+                and metrics.height == height
+                and metrics.total_pixels == pixels
+                and metrics.analyzed_pixels == pixels,
+                f"I09: Area o mascara incompatible en F{i}."
+            )
+
+            require(
+                regional.grid_rows == motion.grid_rows
+                and regional.grid_columns == motion.grid_columns
+                and regional.grid_rows > 0
+                and regional.grid_columns > 0,
+                f"I09: Rejilla incompatible en F{i}."
+            )
+
+            region_count = (
+                regional.grid_rows
+                * regional.grid_columns
+            )
+
+            require(
+                regional.total_regions == region_count
+                and regional.valid_regions == region_count
+                and regional.excluded_regions == 0
+                and len(regional.regions) == region_count,
+                f"I09: Regiones incompatibles en F{i}."
+            )
+
+            require(
+                sum(
+                    c.total_pixels
+                    for c in regional.regions
+                ) == pixels,
+                f"I09: Cobertura regional invalida en F{i}."
+            )
+
+            require(
+                [
+                    c.region_id
+                    for c in regional.regions
+                ] == list(range(1, region_count + 1)),
+                f"I09: Identificadores regionales invalidos en F{i}."
+            )
+
+            require(
+                regional.active_regions
+                == sum(
+                    c.active
+                    for c in regional.regions
+                ),
+                f"I15: Actividad regional inconsistente en F{i}."
+            )
+
+            require(
+                valid_coherence(
+                    regional.interregional_direction_coherence
+                ),
+                f"I15: Coherencia regional invalida en F{i}."
+            )
+
+            active_ids = {
+                c.region_id
+                for c in regional.regions
+                if c.active
+            }
+
+            require(
+                (
+                    regional.dominant_region_id in active_ids
+                    if active_ids
+                    else regional.dominant_region_id is None
+                ),
+                f"I15: Region dominante invalida en F{i}."
+            )
+
+            validate_metrics(metrics, delta)
+
+            for cell in regional.regions:
+
+                require(
+                    cell.valid
+                    and cell.metrics is not None
+                    and cell.analyzed_pixels
+                    == cell.total_pixels
+                    and cell.metrics.analyzed_pixels
+                    == cell.total_pixels,
+                    f"I09: Cobertura regional incompatible en F{i}."
+                )
+
+                validate_metrics(
+                    cell.metrics,
+                    delta
+                )
+
+            # I14 - RECONSTRUCCION ESTADISTICA
+
+            mae = mae_values[index]
+
+            excess = mae - median
+
+            robust_z = (
+                0.6745 * excess / mad
+                if mad > 0
+                else None
+            )
+
+            require(
+                robust_z is None
+                or finite(robust_z),
+                f"I15: Z robusto invalido en F{i}."
+            )
+
+            candidate = (
+                excess > 0
+                and excess >= floor
+                and (
+                    robust_z is None
+                    or robust_z > moderate
+                )
+            )
+
+            severity = None
+
+            if candidate:
+
+                if robust_z is None:
+                    severity = "UNCLASSIFIED"
+
+                elif robust_z > very_high:
+                    severity = "VERY_HIGH"
+
+                elif robust_z > high:
+                    severity = "HIGH"
+
+                else:
+                    severity = "MODERATE"
+
+                severity_counts[severity] += 1
+
+            event = events.get(i)
+
+            require(
+                candidate == (event is not None),
+                f"I14: Candidato incompatible en F{i}."
+            )
+
+            if event is not None:
+
+                require(
+                    close(event.mae, mae)
+                    and close(event.mae_excess, excess)
+                    and event.severity == severity,
+                    f"I14: Evento incompatible en F{i}."
+                )
+
+                require(
+                    (
+                        event.robust_z is None
+                        if robust_z is None
+                        else close(
+                            event.robust_z,
+                            robust_z
+                        )
+                    ),
+                    f"I14: Z robusto incompatible en F{i}."
+                )
+
+                require(
+                    close(
+                        event.timestamp_seconds,
+                        timestamp
+                    )
+                    and close(
+                        event.delta_ms,
+                        delta * 1000
+                    )
+                    and event.temporal_gap is gap,
+                    f"I14: Tiempo de evento incompatible en F{i}."
+                )
+
+            # REGISTRO MULTIDIMENSIONAL
+
+            integrated.append(
+                IntegratedVideoTransition(
+
+                    previous_frame=i - 1,
+                    current_frame=i,
+
+                    timestamp_seconds=timestamp,
+                    delta_seconds=delta,
+                    temporal_gap=gap,
+
+                    exact_duplicate=(
+                        i in duplicate_indices
+                    ),
+
+                    zero_visual_difference=(
+                        i in zero_indices
+                    ),
+
+                    mae=mae,
+                    mae_excess=excess,
+                    robust_z=robust_z,
+
+                    visual_candidate=candidate,
+                    visual_severity=severity,
+
+                    magnitude_mean=(
+                        metrics.magnitude_mean
+                    ),
+
+                    magnitude_median=(
+                        metrics.magnitude_median
+                    ),
+
+                    magnitude_p95=(
+                        metrics.magnitude_p95
+                    ),
+
+                    mean_dx=metrics.mean_dx,
+                    mean_dy=metrics.mean_dy,
+
+                    predominant_direction_deg=(
+                        metrics.predominant_direction_deg
+                    ),
+
+                    vector_coherence=(
+                        metrics.vector_coherence
+                    ),
+
+                    active_vector_coherence=(
+                        metrics.active_vector_coherence
+                    ),
+
+                    active_percentage=(
+                        metrics.active_percentage
+                    ),
+
+                    active_regions=(
+                        regional.active_regions
+                    ),
+
+                    valid_regions=(
+                        regional.valid_regions
+                    ),
+
+                    total_regions=(
+                        regional.total_regions
+                    ),
+
+                    dominant_region_id=(
+                        regional.dominant_region_id
+                    ),
+
+                    interregional_direction_coherence=(
+                        regional.interregional_direction_coherence
+                    ),
+
+                    mean_speed_px_s=(
+                        metrics.mean_speed_px_s
+                    ),
+
+                    median_speed_px_s=(
+                        metrics.median_speed_px_s
+                    ),
+
+                    p95_speed_px_s=(
+                        metrics.p95_speed_px_s
+                    ),
+
+                    regional_analysis=copy.deepcopy(
+                        regional
+                    )
+                )
+            )
+
+        # ----------------------------------------------------
+        # VALIDACION DE RESUMENES
+        # ----------------------------------------------------
+
+        require(
+            severity_counts["MODERATE"]
+            == discontinuities.moderate_count
+            and severity_counts["HIGH"]
+            == discontinuities.high_count
+            and severity_counts["VERY_HIGH"]
+            == discontinuities.very_high_count
+            and severity_counts["UNCLASSIFIED"]
+            == discontinuities.unclassified_count,
+            "I14: Conteos de severidad incompatibles."
+        )
+
+        visual_indices = set(events)
+
+        require(
+            len(visual_indices & gap_indices)
+            == discontinuities.visual_temporal_overlap_count,
+            "I14: Coincidencias visual-temporal incompatibles."
+        )
+
+        # ----------------------------------------------------
+        # RESULTADO CONSOLIDADO
+        # ----------------------------------------------------
+
+        result.total_frames = count
+        result.comparisons = comparisons
+
+        result.source_width = visual.source_width
+        result.source_height = visual.source_height
+
+        result.analysis_width = width
+        result.analysis_height = height
+
+        result.roi = roi
+
+        result.grid_rows = motion.grid_rows
+        result.grid_columns = motion.grid_columns
+
+        result.timing_mode = timing.timing_mode
+        result.effective_fps = timing.effective_fps
+
+        result.statistical_method = expected_method
+
+        result.mae_median = median
+        result.mae_mad = mad
+
+        result.exact_duplicate_count = len(
+            duplicate_indices
+        )
+
+        result.zero_visual_difference_count = len(
+            zero_indices
+        )
+
+        result.visual_candidate_count = len(
+            visual_indices
+        )
+
+        result.temporal_gap_count = len(
+            gap_indices
+        )
+
+        result.duplicate_visual_overlap_count = len(
+            duplicate_indices & zero_indices
+        )
+
+        result.visual_temporal_overlap_count = len(
+            visual_indices & gap_indices
+        )
+
+        for label, analysis in (
+            ("V3.1", timing),
+            ("V3.2", duplicates),
+            ("V3.3", visual),
+            ("V3.4", discontinuities),
+            ("V3.5.3", motion)
+        ):
+
+            result.warnings.extend(
+                f"{label}: {warning}"
+                for warning in analysis.warnings
+            )
+
+        result.warnings.append(
+            "Identidad nominal verificada; "
+            "SHA256 comun no disponible."
+        )
+
+        result.transitions = integrated
+
+        result.integration_completed = True
+
+    except Exception as exc:
+
+        result.integration_completed = False
+
+        result.transitions.clear()
+
+        result.errors.append(
+            f"{type(exc).__name__}: {exc}"
+        )
+
+    finally:
+
+        result.processing_seconds = round(
+            time.perf_counter() - start,
+            6
+        )
+
+    return result
+
+
+# ============================================================
+# FIN V3.5.4a
+# ============================================================
+
+
 if __name__ == "__main__":
     import argparse
 
