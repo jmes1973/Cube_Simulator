@@ -1893,6 +1893,447 @@ def analyze_visual_discontinuities(
     return finish()
 
 
+
+
+# ============================================================
+# V3.5.1 - Dense optical flow and vector metrics
+# ============================================================
+
+@dataclass(frozen=True)
+class OpticalFlowConfig:
+
+    pyr_scale: float = 0.5
+    levels: int = 3
+    winsize: int = 21
+    iterations: int = 5
+    poly_n: int = 7
+    poly_sigma: float = 1.5
+    flags: int = 0
+
+
+@dataclass
+class OpticalFlowMetrics:
+
+    width: int = 0
+    height: int = 0
+
+    total_pixels: int = 0
+    analyzed_pixels: int = 0
+
+    magnitude_min: float = 0.0
+    magnitude_max: float = 0.0
+    magnitude_mean: float = 0.0
+    magnitude_median: float = 0.0
+    magnitude_std: float = 0.0
+
+    magnitude_p90: float = 0.0
+    magnitude_p95: float = 0.0
+    magnitude_p99: float = 0.0
+
+    mean_dx: float = 0.0
+    mean_dy: float = 0.0
+
+    median_dx: float = 0.0
+    median_dy: float = 0.0
+
+    resultant_magnitude: float = 0.0
+
+    predominant_direction_deg: float | None = None
+    vector_coherence: float | None = None
+
+    activity_threshold_px: float = 0.5
+
+    active_pixels: int = 0
+    active_percentage: float = 0.0
+
+    active_mean_magnitude: float | None = None
+    active_mean_dx: float | None = None
+    active_mean_dy: float | None = None
+
+    active_direction_deg: float | None = None
+    active_vector_coherence: float | None = None
+
+    delta_seconds: float | None = None
+
+    mean_speed_px_s: float | None = None
+    median_speed_px_s: float | None = None
+    p95_speed_px_s: float | None = None
+
+    processing_seconds: float = 0.0
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def calculate_dense_optical_flow(
+    previous_gray,
+    current_gray,
+    config: OpticalFlowConfig | None = None
+):
+
+    import cv2
+    import numpy as np
+    import math
+
+    if config is None:
+        config = OpticalFlowConfig()
+
+    if not isinstance(previous_gray, np.ndarray):
+        raise TypeError("Imagen anterior invalida.")
+
+    if not isinstance(current_gray, np.ndarray):
+        raise TypeError("Imagen actual invalida.")
+
+    if previous_gray.ndim != 2 or current_gray.ndim != 2:
+        raise ValueError(
+            "Se requieren imagenes en escala de grises."
+        )
+
+    if previous_gray.shape != current_gray.shape:
+        raise ValueError(
+            "Las dimensiones de las imagenes no coinciden."
+        )
+
+    if (
+        previous_gray.dtype != np.uint8
+        or current_gray.dtype != np.uint8
+    ):
+        raise ValueError(
+            "Se requieren imagenes uint8."
+        )
+
+    if min(previous_gray.shape) < 16:
+        raise ValueError(
+            "Dimensiones insuficientes para flujo optico."
+        )
+
+    if not (
+        math.isfinite(config.pyr_scale)
+        and 0 < config.pyr_scale < 1
+    ):
+        raise ValueError("pyr_scale invalido.")
+
+    for name in (
+        "levels",
+        "winsize",
+        "iterations",
+        "poly_n",
+        "flags"
+    ):
+
+        value = getattr(config, name)
+
+        if type(value) is not int:
+            raise ValueError(
+                f"Parametro entero requerido: {name}"
+            )
+
+    if config.levels < 1:
+        raise ValueError("levels invalido.")
+
+    if config.winsize < 5 or config.winsize % 2 == 0:
+        raise ValueError("winsize invalido.")
+
+    if config.iterations < 1:
+        raise ValueError("iterations invalido.")
+
+    if config.poly_n not in (5, 7):
+        raise ValueError("poly_n debe ser 5 o 7.")
+
+    if not (
+        math.isfinite(config.poly_sigma)
+        and config.poly_sigma > 0
+    ):
+        raise ValueError("poly_sigma invalido.")
+
+    allowed_flags = (
+        0,
+        cv2.OPTFLOW_FARNEBACK_GAUSSIAN
+    )
+
+    if config.flags not in allowed_flags:
+        raise ValueError("flags no soportados.")
+
+    previous_gray = np.ascontiguousarray(previous_gray)
+    current_gray = np.ascontiguousarray(current_gray)
+
+    flow = cv2.calcOpticalFlowFarneback(
+        previous_gray,
+        current_gray,
+        None,
+        config.pyr_scale,
+        config.levels,
+        config.winsize,
+        config.iterations,
+        config.poly_n,
+        config.poly_sigma,
+        config.flags
+    )
+
+    expected_shape = (
+        previous_gray.shape[0],
+        previous_gray.shape[1],
+        2
+    )
+
+    if flow is None or flow.shape != expected_shape:
+        raise RuntimeError(
+            "Campo vectorial invalido."
+        )
+
+    if not np.all(np.isfinite(flow)):
+        raise RuntimeError(
+            "Campo vectorial con valores no finitos."
+        )
+
+    return flow
+
+
+def calculate_flow_metrics(
+    flow,
+    activity_threshold_px: float = 0.5,
+    delta_seconds: float | None = None,
+    analysis_mask=None
+) -> OpticalFlowMetrics:
+
+    import numpy as np
+    import math
+    import time
+
+    start = time.perf_counter()
+
+    if not isinstance(flow, np.ndarray):
+        raise TypeError("Campo vectorial invalido.")
+
+    if (
+        flow.ndim != 3
+        or flow.shape[2] != 2
+        or flow.shape[0] == 0
+        or flow.shape[1] == 0
+    ):
+        raise ValueError(
+            "El campo vectorial debe ser H x W x 2."
+        )
+
+    if not np.issubdtype(flow.dtype, np.floating):
+        raise ValueError(
+            "El campo vectorial debe ser flotante."
+        )
+
+    if not np.all(np.isfinite(flow)):
+        raise ValueError(
+            "Campo vectorial no finito."
+        )
+
+    if not (
+        math.isfinite(activity_threshold_px)
+        and activity_threshold_px > 0
+    ):
+        raise ValueError(
+            "Umbral de actividad invalido."
+        )
+
+    if delta_seconds is not None:
+
+        if not (
+            math.isfinite(delta_seconds)
+            and delta_seconds > 0
+        ):
+            raise ValueError(
+                "Intervalo temporal invalido."
+            )
+
+    height, width = flow.shape[:2]
+
+    if analysis_mask is not None:
+
+        if not isinstance(analysis_mask, np.ndarray):
+            raise TypeError("Mascara invalida.")
+
+        if analysis_mask.shape != (height, width):
+            raise ValueError(
+                "Dimensiones de mascara incorrectas."
+            )
+
+        if analysis_mask.dtype != np.bool_:
+            raise ValueError(
+                "La mascara debe ser booleana."
+            )
+
+        vectors = flow[analysis_mask]
+
+    else:
+
+        vectors = flow.reshape(-1, 2)
+
+    if len(vectors) == 0:
+        raise ValueError(
+            "No existen pixeles para analizar."
+        )
+
+    vectors = vectors.astype(
+        np.float64,
+        copy=False
+    )
+
+    dx = vectors[:, 0]
+    dy = vectors[:, 1]
+
+    magnitude = np.hypot(dx, dy)
+
+    if not np.all(np.isfinite(magnitude)):
+        raise ValueError("Magnitudes no finitas.")
+
+    epsilon = 1e-6
+
+    def direction_and_coherence(x, y, m):
+
+        total_magnitude = float(np.sum(m))
+
+        if total_magnitude <= epsilon:
+            return None, None
+
+        sum_x = float(np.sum(x))
+        sum_y = float(np.sum(y))
+
+        resultant = math.hypot(
+            sum_x,
+            sum_y
+        )
+
+        coherence = min(
+            1.0,
+            max(
+                0.0,
+                resultant / total_magnitude
+            )
+        )
+
+        if resultant <= epsilon * total_magnitude:
+            direction = None
+
+        else:
+            direction = (
+                math.degrees(
+                    math.atan2(sum_y, sum_x)
+                ) % 360.0
+            )
+
+        return direction, coherence
+
+    direction, coherence = direction_and_coherence(
+        dx,
+        dy,
+        magnitude
+    )
+
+    mean_dx = float(np.mean(dx))
+    mean_dy = float(np.mean(dy))
+
+    active = magnitude >= activity_threshold_px
+
+    active_count = int(np.count_nonzero(active))
+
+    p90, p95, p99 = np.percentile(
+        magnitude,
+        [90, 95, 99]
+    )
+
+    result = OpticalFlowMetrics(
+
+        width=width,
+        height=height,
+
+        total_pixels=width * height,
+        analyzed_pixels=len(vectors),
+
+        magnitude_min=float(np.min(magnitude)),
+        magnitude_max=float(np.max(magnitude)),
+        magnitude_mean=float(np.mean(magnitude)),
+        magnitude_median=float(np.median(magnitude)),
+        magnitude_std=float(np.std(magnitude)),
+
+        magnitude_p90=float(p90),
+        magnitude_p95=float(p95),
+        magnitude_p99=float(p99),
+
+        mean_dx=mean_dx,
+        mean_dy=mean_dy,
+
+        median_dx=float(np.median(dx)),
+        median_dy=float(np.median(dy)),
+
+        resultant_magnitude=math.hypot(
+            mean_dx,
+            mean_dy
+        ),
+
+        predominant_direction_deg=direction,
+        vector_coherence=coherence,
+
+        activity_threshold_px=activity_threshold_px,
+
+        active_pixels=active_count,
+
+        active_percentage=(
+            100 * active_count / len(vectors)
+        ),
+
+        delta_seconds=delta_seconds
+    )
+
+    if active_count > 0:
+
+        active_dx = dx[active]
+        active_dy = dy[active]
+        active_magnitude = magnitude[active]
+
+        result.active_mean_dx = float(
+            np.mean(active_dx)
+        )
+
+        result.active_mean_dy = float(
+            np.mean(active_dy)
+        )
+
+        result.active_mean_magnitude = float(
+            np.mean(active_magnitude)
+        )
+
+        (
+            result.active_direction_deg,
+            result.active_vector_coherence
+        ) = direction_and_coherence(
+            active_dx,
+            active_dy,
+            active_magnitude
+        )
+
+    if delta_seconds is not None:
+
+        result.mean_speed_px_s = (
+            result.magnitude_mean
+            / delta_seconds
+        )
+
+        result.median_speed_px_s = (
+            result.magnitude_median
+            / delta_seconds
+        )
+
+        result.p95_speed_px_s = (
+            result.magnitude_p95
+            / delta_seconds
+        )
+
+    result.processing_seconds = round(
+        time.perf_counter() - start,
+        6
+    )
+
+    return result
+
+
 if __name__ == "__main__":
     import argparse
 
