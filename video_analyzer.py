@@ -2334,6 +2334,419 @@ def calculate_flow_metrics(
     return result
 
 
+
+
+# ============================================================
+# V3.5.2 - Regional optical flow analysis
+# ============================================================
+
+@dataclass
+class RegionalFlowCell:
+
+    region_id: int
+
+    row: int
+    column: int
+
+    x: int
+    y: int
+
+    width: int
+    height: int
+
+    total_pixels: int
+    analyzed_pixels: int
+
+    valid_percentage: float
+
+    valid: bool = False
+    active: bool = False
+
+    metrics: OpticalFlowMetrics | None = None
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass
+class RegionalFlowAnalysisResult:
+
+    width: int = 0
+    height: int = 0
+
+    grid_rows: int = 3
+    grid_columns: int = 3
+
+    total_regions: int = 0
+    valid_regions: int = 0
+    excluded_regions: int = 0
+
+    active_regions: int = 0
+    active_regions_percentage: float = 0.0
+
+    total_pixels: int = 0
+    analyzed_pixels: int = 0
+    excluded_pixels: int = 0
+
+    activity_threshold_px: float = 0.5
+    regional_activity_threshold_pct: float = 10.0
+
+    minimum_valid_percentage: float = 10.0
+
+    global_metrics: OpticalFlowMetrics | None = None
+
+    regional_magnitude_mean: float | None = None
+    regional_magnitude_std: float | None = None
+
+    regional_magnitude_min: float | None = None
+    regional_magnitude_max: float | None = None
+
+    dominant_region_id: int | None = None
+    dominant_region_magnitude: float | None = None
+
+    interregional_direction_coherence: float | None = None
+
+    processing_seconds: float = 0.0
+
+    regions: list[RegionalFlowCell] = field(
+        default_factory=list
+    )
+
+    warnings: list[str] = field(
+        default_factory=list
+    )
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def analyze_regional_flow(
+    flow,
+    grid_rows: int = 3,
+    grid_columns: int = 3,
+    activity_threshold_px: float = 0.5,
+    regional_activity_threshold_pct: float = 10.0,
+    minimum_valid_percentage: float = 10.0,
+    delta_seconds: float | None = None,
+    analysis_mask=None
+) -> RegionalFlowAnalysisResult:
+
+    import numpy as np
+    import math
+    import time
+
+    start = time.perf_counter()
+
+    if not isinstance(flow, np.ndarray):
+        raise TypeError("Campo vectorial invalido.")
+
+    if (
+        flow.ndim != 3
+        or flow.shape[2] != 2
+        or flow.shape[0] == 0
+        or flow.shape[1] == 0
+    ):
+        raise ValueError(
+            "El campo vectorial debe ser H x W x 2."
+        )
+
+    height, width = flow.shape[:2]
+
+    if (
+        type(grid_rows) is not int
+        or type(grid_columns) is not int
+    ):
+        raise ValueError(
+            "La cuadricula requiere valores enteros."
+        )
+
+    if not (
+        1 <= grid_rows <= height
+        and 1 <= grid_columns <= width
+    ):
+        raise ValueError(
+            "Dimensiones de cuadricula invalidas."
+        )
+
+    if grid_rows * grid_columns > 256:
+        raise ValueError(
+            "Maximo permitido: 256 regiones."
+        )
+
+    for name, value in (
+
+        (
+            "regional_activity_threshold_pct",
+            regional_activity_threshold_pct
+        ),
+
+        (
+            "minimum_valid_percentage",
+            minimum_valid_percentage
+        )
+    ):
+
+        if not (
+            math.isfinite(value)
+            and 0 < value <= 100
+        ):
+            raise ValueError(
+                f"Porcentaje invalido: {name}"
+            )
+
+    global_metrics = calculate_flow_metrics(
+        flow,
+        activity_threshold_px=activity_threshold_px,
+        delta_seconds=delta_seconds,
+        analysis_mask=analysis_mask
+    )
+
+    result = RegionalFlowAnalysisResult(
+
+        width=width,
+        height=height,
+
+        grid_rows=grid_rows,
+        grid_columns=grid_columns,
+
+        total_regions=grid_rows * grid_columns,
+
+        total_pixels=width * height,
+
+        analyzed_pixels=global_metrics.analyzed_pixels,
+
+        excluded_pixels=(
+            width * height
+            - global_metrics.analyzed_pixels
+        ),
+
+        activity_threshold_px=activity_threshold_px,
+
+        regional_activity_threshold_pct=(
+            regional_activity_threshold_pct
+        ),
+
+        minimum_valid_percentage=(
+            minimum_valid_percentage
+        ),
+
+        global_metrics=global_metrics
+    )
+
+    valid_cells = []
+    active_cells = []
+
+    for row in range(grid_rows):
+
+        y0 = row * height // grid_rows
+        y1 = (row + 1) * height // grid_rows
+
+        for column in range(grid_columns):
+
+            x0 = column * width // grid_columns
+            x1 = (column + 1) * width // grid_columns
+
+            region_id = (
+                row * grid_columns
+                + column + 1
+            )
+
+            regional_flow = flow[
+                y0:y1,
+                x0:x1
+            ]
+
+            region_width = x1 - x0
+            region_height = y1 - y0
+
+            total_pixels = (
+                region_width * region_height
+            )
+
+            if analysis_mask is None:
+
+                regional_mask = None
+
+                analyzed_pixels = total_pixels
+
+            else:
+
+                regional_mask = analysis_mask[
+                    y0:y1,
+                    x0:x1
+                ]
+
+                analyzed_pixels = int(
+                    np.count_nonzero(regional_mask)
+                )
+
+            valid_percentage = (
+                100.0
+                * analyzed_pixels
+                / total_pixels
+            )
+
+            cell = RegionalFlowCell(
+
+                region_id=region_id,
+
+                row=row,
+                column=column,
+
+                x=x0,
+                y=y0,
+
+                width=region_width,
+                height=region_height,
+
+                total_pixels=total_pixels,
+                analyzed_pixels=analyzed_pixels,
+
+                valid_percentage=valid_percentage
+            )
+
+            if (
+                analyzed_pixels > 0
+                and valid_percentage
+                >= minimum_valid_percentage
+            ):
+
+                cell.metrics = calculate_flow_metrics(
+
+                    regional_flow,
+
+                    activity_threshold_px=(
+                        activity_threshold_px
+                    ),
+
+                    delta_seconds=delta_seconds,
+
+                    analysis_mask=regional_mask
+                )
+
+                cell.valid = True
+
+                cell.active = (
+                    cell.metrics.active_percentage
+                    >= regional_activity_threshold_pct
+                )
+
+                valid_cells.append(cell)
+
+                if cell.active:
+                    active_cells.append(cell)
+
+            result.regions.append(cell)
+
+    result.valid_regions = len(valid_cells)
+
+    result.excluded_regions = (
+        result.total_regions
+        - result.valid_regions
+    )
+
+    result.active_regions = len(active_cells)
+
+    if result.valid_regions > 0:
+
+        result.active_regions_percentage = (
+            100.0
+            * result.active_regions
+            / result.valid_regions
+        )
+
+        magnitudes = np.array(
+
+            [
+                cell.metrics.magnitude_mean
+                for cell in valid_cells
+            ],
+
+            dtype=np.float64
+        )
+
+        result.regional_magnitude_mean = float(
+            np.mean(magnitudes)
+        )
+
+        result.regional_magnitude_std = float(
+            np.std(magnitudes)
+        )
+
+        result.regional_magnitude_min = float(
+            np.min(magnitudes)
+        )
+
+        result.regional_magnitude_max = float(
+            np.max(magnitudes)
+        )
+
+    else:
+
+        result.warnings.append(
+            "No existen regiones con cobertura suficiente."
+        )
+
+    if active_cells:
+
+        dominant = max(
+
+            active_cells,
+
+            key=lambda cell:
+                cell.metrics.magnitude_mean
+        )
+
+        result.dominant_region_id = (
+            dominant.region_id
+        )
+
+        result.dominant_region_magnitude = (
+            dominant.metrics.magnitude_mean
+        )
+
+        sum_x = 0.0
+        sum_y = 0.0
+        sum_magnitude = 0.0
+
+        for cell in active_cells:
+
+            metrics = cell.metrics
+
+            dx = metrics.active_mean_dx
+            dy = metrics.active_mean_dy
+
+            if dx is None or dy is None:
+                continue
+
+            magnitude = math.hypot(dx, dy)
+
+            if magnitude <= 1e-6:
+                continue
+
+            sum_x += dx / magnitude
+            sum_y += dy / magnitude
+
+            sum_magnitude += 1.0
+
+        if sum_magnitude > 0:
+
+            result.interregional_direction_coherence = (
+                min(
+                    1.0,
+                    math.hypot(sum_x, sum_y)
+                    / sum_magnitude
+                )
+            )
+
+    result.processing_seconds = round(
+        time.perf_counter() - start,
+        6
+    )
+
+    return result
+
+
 if __name__ == "__main__":
     import argparse
 
