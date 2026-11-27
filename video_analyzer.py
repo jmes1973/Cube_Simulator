@@ -1399,6 +1399,500 @@ def analyze_visual_differences(
     return result
 
 
+
+
+# ============================================================
+# V3.4 - Adaptive visual discontinuity analysis
+# ============================================================
+
+@dataclass
+class VisualDiscontinuityEvent:
+
+    previous_frame: int
+    current_frame: int
+
+    mae: float
+    mae_excess: float
+
+    robust_z: float | None
+    severity: str
+
+    timestamp_seconds: float | None = None
+    delta_ms: float | None = None
+
+    temporal_gap: bool = False
+
+
+@dataclass
+class VisualDiscontinuityGroup:
+
+    start_frame: int
+    end_frame: int
+
+    event_count: int
+
+    peak_frame: int
+    peak_mae: float
+    peak_robust_z: float | None
+
+    severity: str
+
+    start_timestamp: float | None = None
+    end_timestamp: float | None = None
+
+    temporal_gap_count: int = 0
+
+    event_indices: list[int] = field(default_factory=list)
+
+
+@dataclass
+class VisualDiscontinuityAnalysisResult:
+
+    filename: str
+
+    total_frames: int = 0
+    comparisons: int = 0
+
+    roi: tuple[int, int, int, int] | None = None
+
+    mae_median: float | None = None
+    mae_mad: float | None = None
+
+    moderate_threshold: float = 3.5
+    high_threshold: float = 5.0
+    very_high_threshold: float = 6.0
+
+    minimum_mae_excess: float = 0.0
+
+    statistical_method: str = ""
+
+    candidate_count: int = 0
+    candidate_percentage: float = 0.0
+
+    moderate_count: int = 0
+    high_count: int = 0
+    very_high_count: int = 0
+    unclassified_count: int = 0
+
+    group_count: int = 0
+
+    temporal_gap_indices: list[int] = field(
+        default_factory=list
+    )
+
+    visual_temporal_overlap_count: int = 0
+
+    timing_available: bool = False
+
+    processing_seconds: float = 0.0
+
+    events: list[VisualDiscontinuityEvent] = field(
+        default_factory=list
+    )
+
+    groups: list[VisualDiscontinuityGroup] = field(
+        default_factory=list
+    )
+
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def analyze_visual_discontinuities(
+    visual: VisualDifferenceAnalysisResult,
+    timing: VideoTimingResult | None = None,
+    moderate_threshold: float = 3.5,
+    high_threshold: float = 5.0,
+    very_high_threshold: float = 6.0,
+    minimum_mae_excess: float = 0.0
+) -> VisualDiscontinuityAnalysisResult:
+
+    import math
+    import time
+    import numpy as np
+
+    start = time.perf_counter()
+
+    parameters = [
+        moderate_threshold,
+        high_threshold,
+        very_high_threshold,
+        minimum_mae_excess
+    ]
+
+    if not all(math.isfinite(v) for v in parameters):
+        raise ValueError("Parametros no finitos.")
+
+    if not (
+        0 < moderate_threshold
+        < high_threshold
+        < very_high_threshold
+    ):
+        raise ValueError("Orden de umbrales incorrecto.")
+
+    if not 0 <= minimum_mae_excess <= 255:
+        raise ValueError("Exceso MAE fuera de rango.")
+
+    result = VisualDiscontinuityAnalysisResult(
+        filename=visual.filename,
+        total_frames=visual.total_frames,
+        comparisons=visual.comparisons,
+        roi=visual.roi,
+        moderate_threshold=moderate_threshold,
+        high_threshold=high_threshold,
+        very_high_threshold=very_high_threshold,
+        minimum_mae_excess=minimum_mae_excess
+    )
+
+    def finish():
+
+        result.processing_seconds = round(
+            time.perf_counter() - start,
+            6
+        )
+
+        return result
+
+    if visual.errors or not visual.decode_completed:
+
+        result.errors.append(
+            "El analisis visual V3.3 no es valido."
+        )
+
+        return finish()
+
+    if not (
+        visual.comparisons
+        == visual.total_frames - 1
+        == len(visual.mae_values)
+        == len(visual.frame_indices)
+    ):
+
+        result.errors.append(
+            "Perfil MAE inconsistente."
+        )
+
+        return finish()
+
+    if visual.frame_indices != list(
+        range(1, visual.total_frames)
+    ):
+
+        result.errors.append(
+            "Indices de fotogramas inconsistentes."
+        )
+
+        return finish()
+
+    if not visual.mae_values:
+
+        result.errors.append(
+            "No existen comparaciones MAE."
+        )
+
+        return finish()
+
+    values = np.asarray(
+        visual.mae_values,
+        dtype=np.float64
+    )
+
+    if not (
+        np.all(np.isfinite(values))
+        and np.all(values >= 0)
+        and np.all(values <= 255)
+    ):
+
+        result.errors.append(
+            "Valores MAE invalidos."
+        )
+
+        return finish()
+
+    median = float(np.median(values))
+
+    mad = float(
+        np.median(np.abs(values - median))
+    )
+
+    result.mae_median = median
+    result.mae_mad = mad
+
+    if mad > 0:
+
+        result.statistical_method = "ROBUST_Z"
+
+    else:
+
+        result.statistical_method = "ZERO_MAD_FALLBACK"
+
+        result.warnings.append(
+            "MAD igual a cero. "
+            "Los cambios positivos no tienen Z robusto."
+        )
+
+    timestamps = None
+    gaps = set()
+
+    if timing is not None:
+
+        candidate_timestamps = timing.timestamps_seconds
+
+        valid_timing = (
+            timing.filename == visual.filename
+            and len(candidate_timestamps)
+            == visual.total_frames
+            and all(
+                t is not None and math.isfinite(t)
+                for t in candidate_timestamps
+            )
+            and timing.backward_timestamps == 0
+            and timing.repeated_timestamps == 0
+            and all(
+                b > a
+                for a, b in zip(
+                    candidate_timestamps,
+                    candidate_timestamps[1:]
+                )
+            )
+        )
+
+        if valid_timing:
+
+            timestamps = candidate_timestamps
+
+            result.timing_available = True
+
+            gaps = {
+                index
+                for index in timing.temporal_gaps
+                if 1 <= index < visual.total_frames
+            }
+
+            result.temporal_gap_indices = sorted(gaps)
+
+        else:
+
+            result.warnings.append(
+                "No fue posible asociar timestamps."
+            )
+
+    elif (
+        visual.timing_available
+        and len(visual.timestamps_seconds)
+        == visual.comparisons
+        and all(
+            t is not None and math.isfinite(t)
+            for t in visual.timestamps_seconds
+        )
+        and all(
+            b > a
+            for a, b in zip(
+                visual.timestamps_seconds,
+                visual.timestamps_seconds[1:]
+            )
+        )
+    ):
+
+        result.timing_available = True
+
+        result.warnings.append(
+            "Timestamps parciales heredados de V3.3. "
+            "Saltos temporales no evaluados."
+        )
+
+    severity_rank = {
+        "MODERATE": 1,
+        "HIGH": 2,
+        "VERY_HIGH": 3,
+        "UNCLASSIFIED": 0
+    }
+
+    for index, mae in zip(
+        visual.frame_indices,
+        visual.mae_values
+    ):
+
+        mae = float(mae)
+
+        excess = mae - median
+
+        if excess <= 0:
+            continue
+
+        if excess < minimum_mae_excess:
+            continue
+
+        if mad > 0:
+
+            z = 0.6745 * excess / mad
+
+            if z <= moderate_threshold:
+                continue
+
+            if z > very_high_threshold:
+
+                severity = "VERY_HIGH"
+                result.very_high_count += 1
+
+            elif z > high_threshold:
+
+                severity = "HIGH"
+                result.high_count += 1
+
+            else:
+
+                severity = "MODERATE"
+                result.moderate_count += 1
+
+        else:
+
+            z = None
+            severity = "UNCLASSIFIED"
+            result.unclassified_count += 1
+
+        timestamp = None
+        delta_ms = None
+
+        if timestamps is not None:
+
+            timestamp = timestamps[index]
+
+            delta_ms = 1000 * (
+                timestamps[index]
+                - timestamps[index - 1]
+            )
+
+        elif result.timing_available:
+
+            timestamp = visual.timestamps_seconds[
+                index - 1
+            ]
+
+            if index > 1:
+
+                delta_ms = 1000 * (
+                    timestamp
+                    - visual.timestamps_seconds[
+                        index - 2
+                    ]
+                )
+
+        event = VisualDiscontinuityEvent(
+            previous_frame=index - 1,
+            current_frame=index,
+            mae=mae,
+            mae_excess=excess,
+            robust_z=z,
+            severity=severity,
+            timestamp_seconds=timestamp,
+            delta_ms=delta_ms,
+            temporal_gap=index in gaps
+        )
+
+        result.events.append(event)
+
+    result.candidate_count = len(result.events)
+
+    result.candidate_percentage = (
+        100 * result.candidate_count
+        / result.comparisons
+    )
+
+    result.visual_temporal_overlap_count = sum(
+        event.temporal_gap
+        for event in result.events
+    )
+
+    def create_group(events):
+
+        peak = max(
+            events,
+            key=lambda event: event.mae
+        )
+
+        first = events[0]
+        last = events[-1]
+
+        start_timestamp = None
+
+        if timestamps is not None:
+
+            start_timestamp = timestamps[
+                first.previous_frame
+            ]
+
+        elif (
+            result.timing_available
+            and first.previous_frame > 0
+        ):
+
+            start_timestamp = visual.timestamps_seconds[
+                first.previous_frame - 1
+            ]
+
+        severity = max(
+            events,
+            key=lambda event: severity_rank[
+                event.severity
+            ]
+        ).severity
+
+        return VisualDiscontinuityGroup(
+            start_frame=first.previous_frame,
+            end_frame=last.current_frame,
+            event_count=len(events),
+            peak_frame=peak.current_frame,
+            peak_mae=peak.mae,
+            peak_robust_z=peak.robust_z,
+            severity=severity,
+            start_timestamp=start_timestamp,
+            end_timestamp=last.timestamp_seconds,
+            temporal_gap_count=sum(
+                event.temporal_gap
+                for event in events
+            ),
+            event_indices=[
+                event.current_frame
+                for event in events
+            ]
+        )
+
+    pending = []
+
+    for event in result.events:
+
+        if pending:
+
+            consecutive = (
+                event.current_frame
+                == pending[-1].current_frame + 1
+            )
+
+            if not consecutive:
+
+                result.groups.append(
+                    create_group(pending)
+                )
+
+                pending = []
+
+        pending.append(event)
+
+    if pending:
+
+        result.groups.append(
+            create_group(pending)
+        )
+
+    result.group_count = len(result.groups)
+
+    return finish()
+
+
 if __name__ == "__main__":
     import argparse
 
