@@ -700,13 +700,10 @@ def prepare_opus4d_intervals(
     if not 2 <= interval_count <= 32:
         raise ValueError("Intervalos permitidos: de 2 a 32.")
 
-    if crop_roi is None:
-        raise ValueError("Debe definir un ROI de 511x511 pixeles.")
-
-    x, y, w, h = crop_roi
-
-    if x < 0 or y < 0 or w != 511 or h != 511:
-        raise ValueError("El ROI debe medir exactamente 511x511 pixeles.")
+    if crop_roi is not None:
+        x, y, w, h = crop_roi
+        if x < 0 or y < 0 or w != 511 or h != 511:
+            raise ValueError("El ROI debe medir exactamente 511x511 pixeles.")
 
     if output_size is not None:
         raise ValueError("OPUS 4D nativo no permite escalado.")
@@ -719,12 +716,15 @@ def prepare_opus4d_intervals(
     first = int(total * start_pct / 100)
     last = min(total, max(first + 1, int(round(total * end_pct / 100))))
     segment = frames[first:last]
+    if not segment:
+        raise RuntimeError("No hay fotogramas disponibles.")
+    expected_shape = segment[0].shape
     for index, frame in enumerate(segment):
-        if frame.shape != (511, 511):
+        if frame.shape != expected_shape:
             raise RuntimeError(
                 f"Fotograma {index + first}: "
                 f"dimensiones incorrectas {frame.shape}. "
-                "Se requiere exactamente 511x511."
+                f"Esperado: {expected_shape}."
             )
     count = len(segment)
     if count < interval_count:

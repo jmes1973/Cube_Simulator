@@ -89,7 +89,7 @@ class CubeSimulator(ctk.CTk):
         self.opus_intervals_var = ctk.StringVar(value="32")
         self.opus_start_var = ctk.StringVar(value=str(self.cfg.get("opus_start_pct", "0")))
         self.opus_end_var = ctk.StringVar(value=str(self.cfg.get("opus_end_pct", "100")))
-        self.opus_size_var = ctk.StringVar(value="511")
+        self.opus_size_var = ctk.StringVar(value="original")
 
         self.label_titulo = ctk.CTkLabel(self, text="CUBE SIMULATOR", font=("Roboto", 28, "bold"))
         self.label_titulo.pack(pady=(18, 8))
@@ -121,7 +121,7 @@ class CubeSimulator(ctk.CTk):
         ctk.CTkEntry(self.opus_frame, width=70, textvariable=self.opus_end_var).grid(row=0, column=5, padx=8)
 
         ctk.CTkLabel(self.opus_frame, text="Resolucion nativa").grid(row=1, column=0, columnspan=2, padx=10, pady=8, sticky="w")
-        ctk.CTkLabel(self.opus_frame, text="511 x 511 px", width=100).grid(row=1, column=2, columnspan=2, padx=8, pady=8)
+        ctk.CTkLabel(self.opus_frame, text="Original", width=100).grid(row=1, column=2, columnspan=2, padx=8, pady=8)
         ctk.CTkLabel(self.opus_frame, text="Sin escalado ni relleno").grid(row=1, column=4, columnspan=2, padx=8, pady=8)
 
         self.p4d_frame = ctk.CTkFrame(self.mode_frame)
@@ -466,7 +466,7 @@ class CubeSimulator(ctk.CTk):
 
     def _on_mode_change(self, selected_mode: str):
         self.btn_roi.configure(
-            text="2. DEFINIR ROI (511x511)"
+            text="2. ROI OPCIONAL (511x511)"
             if selected_mode == MODE_OPUS_4D
             else "2. DEFINIR RECORTE (ROI)"
         )
@@ -879,16 +879,10 @@ class CubeSimulator(ctk.CTk):
                 if not 2 <= intervals <= 32:
                     raise ValueError("Intervalos permitidos: de 2 a 32.")
 
-                if self.crop_roi is None or self.crop_roi[2:] != (511, 511):
-                    messagebox.showwarning(
-                        "ROI obligatorio",
-                        "Defina primero un ROI nativo de 511x511 px."
-                    )
-                    return
 
                 output_dir = os.path.join(
                     self.OUT_DIR,
-                    base_sin_ext + f"_opus4d_{intervals:03d}_511px_native"
+                    base_sin_ext + f"_opus4d_{intervals:03d}_native"
                 )
 
                 output_size = None
