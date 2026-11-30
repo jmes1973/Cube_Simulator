@@ -19,6 +19,8 @@ from cube_processing import (
     to_uint8_for_display,
 )
 
+from temporal_editor import select_temporal_range
+
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
@@ -76,6 +78,7 @@ class CubeSimulator(ctk.CTk):
         self.geometry("900x800")
 
         self.video_actual = None
+        self.temporal_range = None
         self.crop_roi = None
         self.mask_rects = []
         self.mask_mode = self.cfg.get("mask_mode", "black")
@@ -200,15 +203,53 @@ class CubeSimulator(ctk.CTk):
         self.btn_preview_p4d.pack(side="left", padx=8, pady=10)
 
         self.btn_cargar = ctk.CTkButton(self, text="1. CARGAR MP4 / AVI / DICOM", command=self.seleccionar_archivo)
-        self.btn_cargar.pack(pady=10)
+        self.btn_cargar.pack(pady=6)
+
+        self.temporal_frame = ctk.CTkFrame(self)
+        self.temporal_frame.pack(
+            fill="x", padx=18, pady=4
+        )
+
+        self.btn_temporal = ctk.CTkButton(
+            self.temporal_frame,
+            text="2. EDITOR TEMPORAL",
+            command=self.abrir_editor_temporal,
+            state="disabled"
+        )
+
+        self.btn_temporal.pack(
+            side="left", padx=8, pady=6
+        )
+
+        self.btn_temporal_reset = ctk.CTkButton(
+            self.temporal_frame,
+            text="Restablecer tiempo",
+            command=self.reset_temporal,
+            state="disabled",
+            fg_color="#555555"
+        )
+
+        self.btn_temporal_reset.pack(
+            side="left", padx=8, pady=6
+        )
+
+        self.temporal_label = ctk.CTkLabel(
+            self.temporal_frame,
+            text="Rango porcentual",
+            text_color="gray"
+        )
+
+        self.temporal_label.pack(
+            side="left", padx=8, pady=6
+        )
 
         self.frame_tools = ctk.CTkFrame(self)
         self.frame_tools.pack(pady=6, fill="x", padx=18)
 
-        self.btn_roi = ctk.CTkButton(self.frame_tools, text="2. DEFINIR RECORTE (ROI)", command=self.definir_roi, state="disabled")
+        self.btn_roi = ctk.CTkButton(self.frame_tools, text="3. DEFINIR RECORTE (ROI)", command=self.definir_roi, state="disabled")
         self.btn_roi.pack(side="left", padx=8, pady=10)
 
-        self.btn_masks = ctk.CTkButton(self.frame_tools, text="3. DEFINIR MASCARAS", command=self.definir_mascaras, state="disabled")
+        self.btn_masks = ctk.CTkButton(self.frame_tools, text="4. DEFINIR MASCARAS", command=self.definir_mascaras, state="disabled")
         self.btn_masks.pack(side="left", padx=8, pady=10)
 
         self.mask_mode_var = ctk.StringVar(value=self.mask_mode)
@@ -232,10 +273,10 @@ class CubeSimulator(ctk.CTk):
         )
         self.opt_blur.pack(side="left", padx=10)
 
-        self.btn_previa = ctk.CTkButton(self, text="4. PREVISUALIZAR RESULTADO", command=self.preview_resultado, state="disabled")
+        self.btn_previa = ctk.CTkButton(self, text="5. PREVISUALIZAR RESULTADO", command=self.preview_resultado, state="disabled")
         self.btn_previa.pack(pady=10)
 
-        self.btn_procesar = ctk.CTkButton(self, text="5. GENERAR PSEUDO 3D (.NRRD)", command=self.iniciar_proceso, state="disabled", fg_color="green")
+        self.btn_procesar = ctk.CTkButton(self, text="6. GENERAR PSEUDO 3D (.NRRD)", command=self.iniciar_proceso, state="disabled", fg_color="green")
         self.btn_procesar.pack(pady=10)
 
         self.btn_reset = ctk.CTkButton(self, text="Reiniciar ROI/Mascaras", command=self.reset_anon, state="disabled", fg_color="#444444")
@@ -488,11 +529,106 @@ class CubeSimulator(ctk.CTk):
         self._save_preferences()
         return True
 
+    def _update_temporal_controls(self):
+
+        is_opus = (
+            self.output_mode_var.get() == MODE_OPUS_4D
+        )
+
+        available = bool(
+            is_opus
+            and self.video_actual
+            and os.path.splitext(
+                self.video_actual
+            )[1].lower() != ".dcm"
+        )
+
+        self.btn_temporal.configure(
+            state="normal" if available else "disabled"
+        )
+
+        active = (
+            available
+            and self.temporal_range is not None
+        )
+
+        self.btn_temporal_reset.configure(
+            state="normal" if active else "disabled"
+        )
+
+        if active:
+            first, last = self.temporal_range
+            count = last - first + 1
+
+            self.temporal_label.configure(
+                text=f"F{first}-F{last} | {count} frames",
+                text_color="#79D7A3"
+            )
+
+        elif not is_opus:
+            self.temporal_label.configure(
+                text="Disponible en OPUS 4D",
+                text_color="gray"
+            )
+
+        elif self.video_actual and not available:
+            self.temporal_label.configure(
+                text="Editor DICOM no habilitado",
+                text_color="gray"
+            )
+
+        else:
+            self.temporal_label.configure(
+                text="Rango porcentual",
+                text_color="gray"
+            )
+
+    def abrir_editor_temporal(self):
+
+        if not self.video_actual:
+            return
+
+        if self.output_mode_var.get() != MODE_OPUS_4D:
+            return
+
+        try:
+            result = select_temporal_range(
+                self,
+                self.video_actual,
+                initial_range=self.temporal_range
+            )
+
+            if result is not None:
+                self.temporal_range = result
+                self._update_temporal_controls()
+                self._refresh_status(
+                    "Segmento temporal aplicado"
+                )
+
+        except Exception as exc:
+            self.logger.exception(
+                "Error en editor temporal"
+            )
+
+            messagebox.showerror(
+                "Editor temporal",
+                str(exc),
+                parent=self
+            )
+
+    def reset_temporal(self):
+
+        self.temporal_range = None
+        self._update_temporal_controls()
+        self._refresh_status(
+            "Seleccion temporal restablecida"
+        )
+
     def _on_mode_change(self, selected_mode: str):
         self.btn_roi.configure(
-            text="2. ROI OPCIONAL (511x511)"
+            text="3. ROI OPCIONAL (511x511)"
             if selected_mode == MODE_OPUS_4D
-            else "2. DEFINIR RECORTE (ROI)"
+            else "3. DEFINIR RECORTE (ROI)"
         )
         # Mostrar solamente los controles que corresponden al modo actual.
         # Ocultar el panel inactivo evita que el boton de exportacion quede
@@ -513,15 +649,15 @@ class CubeSimulator(ctk.CTk):
                     "Cada clip mantiene el movimiento original del video y solo cambia su posicion espacial sintetica lineal."
                 )
             )
-            self.btn_procesar.configure(text="5. GENERAR PSEUDO 4D (CLIPS)")
+            self.btn_procesar.configure(text="6. GENERAR PSEUDO 4D (CLIPS)")
             self._set_p4d_controls_state("normal")
         elif selected_mode == MODE_OPUS_4D:
             self.mode_hint.configure(text="Experimental: genera intervalos temporales AVI y TXT para OPUS. Los fotogramas no son cortes 3D reales.")
-            self.btn_procesar.configure(text="5. PREPARAR OPUS 4D (AVI + TXT)")
+            self.btn_procesar.configure(text="6. PREPARAR OPUS 4D (AVI + TXT)")
             self._set_p4d_controls_state("disabled")
         elif selected_mode == MODE_ANON_AVI:
             self.mode_hint.configure(text="AVI anonimizado: conserva los fotogramas y FPS de origen; exporta AVI con codec MJPG, sin convertir a NRRD.")
-            self.btn_procesar.configure(text="5. EXPORTAR AVI ANONIMIZADO (MJPG)")
+            self.btn_procesar.configure(text="6. EXPORTAR AVI ANONIMIZADO (MJPG)")
             self._set_p4d_controls_state("disabled")
         else:
             self.mode_hint.configure(
@@ -530,9 +666,10 @@ class CubeSimulator(ctk.CTk):
                     "y aplica compatibilidad automatica para OPUS cuando el caso es demasiado grande."
                 )
             )
-            self.btn_procesar.configure(text="5. GENERAR PSEUDO 3D (.NRRD)")
+            self.btn_procesar.configure(text="6. GENERAR PSEUDO 3D (.NRRD)")
             self._set_p4d_controls_state("disabled")
 
+        self._update_temporal_controls()
         self._save_preferences()
         self._refresh_status()
 
@@ -840,7 +977,12 @@ class CubeSimulator(ctk.CTk):
             except Exception:
                 pass
 
+        if not path:
+            return
+
         self.video_actual = path
+        self.temporal_range = None
+        self._update_temporal_controls()
 
         if self.video_actual:
             self.btn_roi.configure(state="normal")
@@ -916,14 +1058,42 @@ class CubeSimulator(ctk.CTk):
                     else "native"
                 )
 
+                start_frame = None
+                end_frame = None
+                temporal_suffix = ""
+
+                if self.temporal_range is not None:
+
+                    start_frame, end_frame = self.temporal_range
+
+                    count = end_frame - start_frame + 1
+
+                    if count < intervals:
+                        raise ValueError(
+                            f"Segmento: {count} frames. "
+                            f"Intervalos: {intervals}. "
+                            "Reduzca los intervalos o amplie el segmento."
+                        )
+
+                    temporal_suffix = (
+                        f"_F{start_frame}-F{end_frame}"
+                    )
+
+                    start_pct = 0.0
+                    end_pct = 100.0
+
+                else:
+                    start_pct = float(self.opus_start_var.get())
+                    end_pct = float(self.opus_end_var.get())
+
                 output_dir = os.path.join(
                     self.OUT_DIR,
-                    base_sin_ext + f"_opus4d_{intervals:03d}_{phase_suffix}"
+                    base_sin_ext
+                    + temporal_suffix
+                    + f"_opus4d_{intervals:03d}_{phase_suffix}"
                 )
 
                 output_size = None
-                start_pct = float(self.opus_start_var.get())
-                end_pct = float(self.opus_end_var.get())
                 self._save_preferences()
                 summary = prepare_opus4d_intervals(
                     video_path=self.video_actual,
@@ -937,6 +1107,8 @@ class CubeSimulator(ctk.CTk):
                     end_pct=end_pct,
                     progress_callback=self._set_progress,
                     phase_distribution=phase_distribution,
+                    start_frame=start_frame,
+                    end_frame=end_frame,
                 )
                 messagebox.showinfo(
                     "Intervalos OPUS 4D preparados",

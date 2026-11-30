@@ -681,6 +681,70 @@ def resize_frames_letterbox(frames: list[np.ndarray], output_size: int) -> list[
     return resized
 
 
+def extract_exact_frame_range(
+    video_path: str,
+    start_frame: int,
+    end_frame: int,
+    crop_roi: tuple[int, int, int, int] | None,
+    mask_rects: list[tuple[int, int, int, int]],
+    mask_mode: str,
+) -> list[np.ndarray]:
+    """Extract an inclusive range using original decoded frame indices."""
+
+    if type(start_frame) is not int or type(end_frame) is not int:
+        raise ValueError("Los indices deben ser numeros enteros.")
+
+    if start_frame < 0 or end_frame < start_frame:
+        raise ValueError("Rango de fotogramas no valido.")
+
+    if os.path.splitext(video_path)[1].lower() == ".dcm":
+        raise ValueError(
+            "La seleccion temporal exacta DICOM aun no esta habilitada."
+        )
+
+    frames = []
+    cap = cv2.VideoCapture(video_path)
+
+    try:
+        if not cap.isOpened():
+            raise RuntimeError("No se pudo abrir el video.")
+
+        for index in range(end_frame + 1):
+            ret, frame = cap.read()
+
+            if not ret or frame is None:
+                raise RuntimeError(
+                    f"No se pudo decodificar el fotograma {index}."
+                )
+
+            if index < start_frame:
+                continue
+
+            anon = apply_anonymization(
+                frame, crop_roi, mask_rects, mask_mode
+            )
+
+            if anon is None or anon.size == 0:
+                raise RuntimeError(
+                    f"Fotograma {index} invalido despues del recorte."
+                )
+
+            gray = normalize_to_uint8(ensure_gray(anon))
+            frames.append(gray)
+
+    finally:
+        cap.release()
+
+    expected = end_frame - start_frame + 1
+
+    if len(frames) != expected:
+        raise RuntimeError(
+            f"Se esperaban {expected} frames; obtenidos {len(frames)}."
+        )
+
+    return frames
+
+
 def prepare_opus4d_intervals(
     video_path: str,
     output_dir: str,
@@ -693,6 +757,8 @@ def prepare_opus4d_intervals(
     end_pct: float = 100.0,
     progress_callback: Callable[[float], None] | None = None,
     phase_distribution: str = "native",
+    start_frame: int | None = None,
+    end_frame: int | None = None,
 ) -> OPUS4DPreparationSummary:
     """Create experimental cyclic time-shifted AVI intervals for OPUS.
 
@@ -711,15 +777,54 @@ def prepare_opus4d_intervals(
 
     if output_size is not None:
         raise ValueError("OPUS 4D nativo no permite escalado.")
-    if not (0 <= start_pct < end_pct <= 100):
-        raise ValueError("El rango temporal debe cumplir 0 <= inicio < fin <= 100.")
-    frames, _, _ = extract_processed_frames(
-        video_path, crop_roi, mask_rects, mask_mode, progress_callback=None
-    )
-    total = len(frames)
-    first = int(total * start_pct / 100)
-    last = min(total, max(first + 1, int(round(total * end_pct / 100))))
-    segment = frames[first:last]
+    exact_range = start_frame is not None or end_frame is not None
+
+    if exact_range:
+        if start_frame is None or end_frame is None:
+            raise ValueError(
+                "Debe indicar el frame inicial y el frame final."
+            )
+
+        if type(start_frame) is not int or type(end_frame) is not int:
+            raise ValueError("Los indices deben ser numeros enteros.")
+
+        if start_frame < 0 or end_frame < start_frame:
+            raise ValueError("Rango de fotogramas no valido.")
+
+        if end_frame - start_frame + 1 < interval_count:
+            raise ValueError(
+                "El segmento contiene menos frames que intervalos."
+            )
+
+        first = start_frame
+
+        segment = extract_exact_frame_range(
+            video_path,
+            start_frame,
+            end_frame,
+            crop_roi,
+            mask_rects,
+            mask_mode,
+        )
+
+    else:
+        if not (0 <= start_pct < end_pct <= 100):
+            raise ValueError(
+                "El rango temporal debe cumplir 0 <= inicio < fin <= 100."
+            )
+
+        frames, _, _ = extract_processed_frames(
+            video_path, crop_roi, mask_rects, mask_mode,
+            progress_callback=None
+        )
+
+        total = len(frames)
+        first = int(total * start_pct / 100)
+        last = min(
+            total,
+            max(first + 1, int(round(total * end_pct / 100)))
+        )
+        segment = frames[first:last]
     if not segment:
         raise RuntimeError("No hay fotogramas disponibles.")
     expected_shape = segment[0].shape
@@ -755,8 +860,12 @@ def prepare_opus4d_intervals(
     with open(list_path, "w", encoding="utf-8", newline="\r\n") as file:
         file.write("\n".join(names) + "\n")
     get_logger().info(
-        "OPUS 4D prepared: path=%s intervals=%s frames_per_interval=%s fps=%s range=%s-%s phase_distribution=%s",
-        output_dir, interval_count, count, fps, start_pct, end_pct, phase_distribution
+        "OPUS 4D prepared: path=%s intervals=%s frames_per_interval=%s fps=%s range_pct=%s-%s phase_distribution=%s range_frames=%s-%s",
+        output_dir, interval_count, count, fps,
+        start_pct if not exact_range else None,
+        end_pct if not exact_range else None,
+        phase_distribution,
+        first, first + count - 1
     )
     return OPUS4DPreparationSummary(output_dir, list_path, interval_count, count, fps)
 
