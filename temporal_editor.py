@@ -498,6 +498,32 @@ class TemporalEditor(ctk.CTkToplevel):
             side="left", padx=8, pady=3
         )
 
+        mode_controls = ctk.CTkFrame(
+            timeline, fg_color="transparent"
+        )
+
+        mode_controls.pack(pady=(0, 4))
+
+        ctk.CTkLabel(
+            mode_controls,
+            text="Modo de reproduccion:"
+        ).pack(side="left", padx=6)
+
+        self.playback_mode_var = ctk.StringVar(
+            value="Directa"
+        )
+
+        self.playback_mode_selector = ctk.CTkSegmentedButton(
+            mode_controls,
+            values=["Directa", "Inversa"],
+            variable=self.playback_mode_var,
+            command=self._on_playback_mode_change
+        )
+
+        self.playback_mode_selector.pack(
+            side="left", padx=6
+        )
+
         self.playback_status = ctk.CTkLabel(
             timeline,
             text="Reproduccion detenida",
@@ -650,6 +676,26 @@ class TemporalEditor(ctk.CTkToplevel):
 
         self._draw_range()
 
+    def _playback_bounds(self):
+
+        if self.playback_mode_var.get() == "Inversa":
+            return self.end_frame, self.start_frame, -1
+
+        return self.start_frame, self.end_frame, 1
+
+    def _on_playback_mode_change(self, mode):
+
+        self._pause()
+
+        first, _, _ = self._playback_bounds()
+
+        self._show_frame(first)
+
+        self.playback_status.configure(
+            text=f"Modo {mode.lower()} | Reproduccion detenida",
+            text_color="gray"
+        )
+
     def _play(self):
 
         if self.playing:
@@ -658,9 +704,14 @@ class TemporalEditor(ctk.CTkToplevel):
         if not self._update_range():
             return
 
-        if not self.start_frame <= self.current < self.end_frame:
+        first, last, direction = self._playback_bounds()
+
+        if (
+            not self.start_frame <= self.current <= self.end_frame
+            or self.current == last
+        ):
             self._show_frame(
-                self.start_frame,
+                first,
                 playback=True
             )
 
@@ -670,7 +721,10 @@ class TemporalEditor(ctk.CTkToplevel):
         self.btn_pause.configure(state="normal")
 
         self.playback_status.configure(
-            text=f"Reproduciendo | {self.fps:.3f} FPS nominales",
+            text=(
+                f"Reproduccion {self.playback_mode_var.get().lower()}"
+                f" | {self.fps:.3f} FPS nominales"
+            ),
             text_color="#79D7A3"
         )
 
@@ -707,12 +761,14 @@ class TemporalEditor(ctk.CTkToplevel):
 
         try:
 
-            next_frame = self.current + 1
+            first, last, direction = self._playback_bounds()
 
-            if next_frame > self.end_frame:
+            next_frame = self.current + direction
+
+            if not self.start_frame <= next_frame <= self.end_frame:
 
                 if self.loop_var.get():
-                    next_frame = self.start_frame
+                    next_frame = first
 
                 else:
                     self._pause()
@@ -782,7 +838,9 @@ class TemporalEditor(ctk.CTkToplevel):
         if not self._update_range():
             return
 
-        self._show_frame(self.start_frame)
+        first, _, _ = self._playback_bounds()
+
+        self._show_frame(first)
 
         self.playback_status.configure(
             text="Reproduccion detenida",
