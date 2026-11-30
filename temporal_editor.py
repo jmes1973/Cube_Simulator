@@ -1,5 +1,6 @@
 import math
 import os
+import time
 
 import cv2
 import customtkinter as ctk
@@ -26,6 +27,10 @@ class TemporalEditor(ctk.CTkToplevel):
         self.start_frame = 0
         self.end_frame = 0
         self.preview_image = None
+
+        self.playing = False
+        self.playback_job = None
+        self.playback_deadline = 0.0
 
         try:
             self._load_video()
@@ -442,6 +447,66 @@ class TemporalEditor(ctk.CTkToplevel):
                 side="left", padx=3, pady=3
             )
 
+        playback = ctk.CTkFrame(
+            timeline, fg_color="transparent"
+        )
+
+        playback.pack(pady=(0, 4))
+
+        self.loop_var = ctk.BooleanVar(value=True)
+
+        self.btn_play = ctk.CTkButton(
+            playback,
+            text="Reproducir",
+            width=110,
+            fg_color="#2F7D4A",
+            command=self._play
+        )
+
+        self.btn_play.pack(
+            side="left", padx=4, pady=3
+        )
+
+        self.btn_pause = ctk.CTkButton(
+            playback,
+            text="Pausar",
+            width=90,
+            command=self._pause,
+            state="disabled"
+        )
+
+        self.btn_pause.pack(
+            side="left", padx=4, pady=3
+        )
+
+        ctk.CTkButton(
+            playback,
+            text="Detener",
+            width=90,
+            fg_color="#555555",
+            command=self._stop
+        ).pack(
+            side="left", padx=4, pady=3
+        )
+
+        ctk.CTkCheckBox(
+            playback,
+            text="Bucle",
+            variable=self.loop_var,
+            width=75
+        ).pack(
+            side="left", padx=8, pady=3
+        )
+
+        self.playback_status = ctk.CTkLabel(
+            timeline,
+            text="Reproduccion detenida",
+            text_color="gray",
+            font=("Roboto", 12)
+        )
+
+        self.playback_status.pack(pady=(0, 4))
+
         self.image_area.bind(
             "<Configure>",
             lambda event: self._render_preview()
@@ -560,7 +625,10 @@ class TemporalEditor(ctk.CTkToplevel):
 
         self._show_frame(index)
 
-    def _show_frame(self, index):
+    def _show_frame(self, index, *, playback=False):
+
+        if not playback:
+            self._pause()
 
         index = max(
             0,
@@ -582,6 +650,145 @@ class TemporalEditor(ctk.CTkToplevel):
 
         self._draw_range()
 
+    def _play(self):
+
+        if self.playing:
+            return
+
+        if not self._update_range():
+            return
+
+        if not self.start_frame <= self.current < self.end_frame:
+            self._show_frame(
+                self.start_frame,
+                playback=True
+            )
+
+        self.playing = True
+
+        self.btn_play.configure(state="disabled")
+        self.btn_pause.configure(state="normal")
+
+        self.playback_status.configure(
+            text=f"Reproduciendo | {self.fps:.3f} FPS nominales",
+            text_color="#79D7A3"
+        )
+
+        self.playback_deadline = (
+            time.perf_counter() + 1.0 / self.fps
+        )
+
+        self._schedule_playback()
+
+    def _schedule_playback(self):
+
+        if not self.playing:
+            return
+
+        remaining = (
+            self.playback_deadline - time.perf_counter()
+        )
+
+        delay_ms = max(
+            1, math.ceil(remaining * 1000)
+        )
+
+        self.playback_job = self.after(
+            delay_ms,
+            self._playback_tick
+        )
+
+    def _playback_tick(self):
+
+        self.playback_job = None
+
+        if not self.playing:
+            return
+
+        try:
+
+            next_frame = self.current + 1
+
+            if next_frame > self.end_frame:
+
+                if self.loop_var.get():
+                    next_frame = self.start_frame
+
+                else:
+                    self._pause()
+
+                    self.playback_status.configure(
+                        text="Fin del segmento",
+                        text_color="gray"
+                    )
+
+                    return
+
+            self._show_frame(
+                next_frame,
+                playback=True
+            )
+
+            self.playback_deadline += 1.0 / self.fps
+
+            # Avoid bursts when rendering cannot keep up.
+            now = time.perf_counter()
+
+            if self.playback_deadline <= now:
+                self.playback_deadline = (
+                    now + 1.0 / self.fps
+                )
+
+            self._schedule_playback()
+
+        except Exception as exc:
+
+            self._pause()
+
+            messagebox.showerror(
+                "Error de reproduccion",
+                str(exc),
+                parent=self
+            )
+
+    def _pause(self):
+
+        was_playing = self.playing
+
+        self.playing = False
+
+        if self.playback_job is not None:
+
+            self.after_cancel(self.playback_job)
+            self.playback_job = None
+
+        if hasattr(self, "btn_play"):
+            self.btn_play.configure(state="normal")
+
+        if hasattr(self, "btn_pause"):
+            self.btn_pause.configure(state="disabled")
+
+        if was_playing and hasattr(self, "playback_status"):
+
+            self.playback_status.configure(
+                text="Reproduccion pausada",
+                text_color="gray"
+            )
+
+    def _stop(self):
+
+        self._pause()
+
+        if not self._update_range():
+            return
+
+        self._show_frame(self.start_frame)
+
+        self.playback_status.configure(
+            text="Reproduccion detenida",
+            text_color="gray"
+        )
+
     def _step(self, delta):
         self._show_frame(self.current + delta)
 
@@ -594,6 +801,8 @@ class TemporalEditor(ctk.CTkToplevel):
         self._update_range()
 
     def _update_range(self):
+
+        self._pause()
 
         try:
             first = int(self.start_var.get())
@@ -656,6 +865,7 @@ class TemporalEditor(ctk.CTkToplevel):
         self.destroy()
 
     def _cancel(self):
+        self._pause()
         self.result = None
         self.destroy()
 
