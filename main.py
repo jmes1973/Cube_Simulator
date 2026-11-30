@@ -91,6 +91,11 @@ class CubeSimulator(ctk.CTk):
         self.opus_end_var = ctk.StringVar(value=str(self.cfg.get("opus_end_pct", "100")))
         self.opus_size_var = ctk.StringVar(value="original")
 
+        saved_phase = self.cfg.get("opus_phase_distribution", "Nativa")
+        if saved_phase not in ("Nativa", "Uniforme"):
+            saved_phase = "Nativa"
+        self.opus_phase_var = ctk.StringVar(value=saved_phase)
+
         self.label_titulo = ctk.CTkLabel(self, text="CUBE SIMULATOR", font=("Roboto", 28, "bold"))
         self.label_titulo.pack(pady=(18, 8))
 
@@ -123,6 +128,24 @@ class CubeSimulator(ctk.CTk):
         ctk.CTkLabel(self.opus_frame, text="Resolucion nativa").grid(row=1, column=0, columnspan=2, padx=10, pady=8, sticky="w")
         ctk.CTkLabel(self.opus_frame, text="Original", width=100).grid(row=1, column=2, columnspan=2, padx=8, pady=8)
         ctk.CTkLabel(self.opus_frame, text="Sin escalado ni relleno").grid(row=1, column=4, columnspan=2, padx=8, pady=8)
+
+        ctk.CTkLabel(
+            self.opus_frame,
+            text="Distribucion de fases"
+        ).grid(
+            row=2, column=0, columnspan=2,
+            padx=10, pady=8, sticky="w"
+        )
+
+        ctk.CTkOptionMenu(
+            self.opus_frame,
+            width=140,
+            variable=self.opus_phase_var,
+            values=["Nativa", "Uniforme"]
+        ).grid(
+            row=2, column=2, columnspan=2,
+            padx=8, pady=8
+        )
 
         self.p4d_frame = ctk.CTkFrame(self.mode_frame)
         self.p4d_frame.pack(fill="x", padx=12, pady=(0, 12))
@@ -243,6 +266,7 @@ class CubeSimulator(ctk.CTk):
         self.status_label.configure(text=" | ".join(parts), text_color="white")
 
     def _save_preferences(self):
+        self.cfg["opus_phase_distribution"] = self.opus_phase_var.get()
         self.cfg["opus_output_size"] = self.opus_size_var.get()
         self.cfg["opus_intervals"] = self.opus_intervals_var.get()
         self.cfg["opus_start_pct"] = self.opus_start_var.get()
@@ -880,9 +904,21 @@ class CubeSimulator(ctk.CTk):
                     raise ValueError("Intervalos permitidos: de 2 a 32.")
 
 
+                phase_distribution = (
+                    "uniform"
+                    if self.opus_phase_var.get() == "Uniforme"
+                    else "native"
+                )
+
+                phase_suffix = (
+                    "uniforme"
+                    if phase_distribution == "uniform"
+                    else "native"
+                )
+
                 output_dir = os.path.join(
                     self.OUT_DIR,
-                    base_sin_ext + f"_opus4d_{intervals:03d}_native"
+                    base_sin_ext + f"_opus4d_{intervals:03d}_{phase_suffix}"
                 )
 
                 output_size = None
@@ -900,6 +936,7 @@ class CubeSimulator(ctk.CTk):
                     start_pct=start_pct,
                     end_pct=end_pct,
                     progress_callback=self._set_progress,
+                    phase_distribution=phase_distribution,
                 )
                 messagebox.showinfo(
                     "Intervalos OPUS 4D preparados",

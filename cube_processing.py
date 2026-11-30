@@ -692,11 +692,15 @@ def prepare_opus4d_intervals(
     start_pct: float = 0.0,
     end_pct: float = 100.0,
     progress_callback: Callable[[float], None] | None = None,
+    phase_distribution: str = "native",
 ) -> OPUS4DPreparationSummary:
     """Create experimental cyclic time-shifted AVI intervals for OPUS.
 
     Temporal source frames are repurposed as spatial slices: not true 4D anatomy.
     """
+    if phase_distribution not in ("native", "uniform"):
+        raise ValueError("Distribucion de fases no valida.")
+
     if not 2 <= interval_count <= 32:
         raise ValueError("Intervalos permitidos: de 2 a 32.")
 
@@ -737,7 +741,12 @@ def prepare_opus4d_intervals(
     for phase in range(interval_count):
         name = f"Intervalo_{phase + 1:02d}.avi"
         path = os.path.join(output_dir, name)
-        shifted = [segment[(z + phase) % count] for z in range(count)]
+        offset = (
+            (phase * count) // interval_count
+            if phase_distribution == "uniform"
+            else phase
+        )
+        shifted = [segment[(z + offset) % count] for z in range(count)]
         write_clip_odd_mjpeg(path, shifted, fps)
         names.append(name)
         if progress_callback:
@@ -746,8 +755,8 @@ def prepare_opus4d_intervals(
     with open(list_path, "w", encoding="utf-8", newline="\r\n") as file:
         file.write("\n".join(names) + "\n")
     get_logger().info(
-        "OPUS 4D prepared: path=%s intervals=%s frames_per_interval=%s fps=%s range=%s-%s",
-        output_dir, interval_count, count, fps, start_pct, end_pct
+        "OPUS 4D prepared: path=%s intervals=%s frames_per_interval=%s fps=%s range=%s-%s phase_distribution=%s",
+        output_dir, interval_count, count, fps, start_pct, end_pct, phase_distribution
     )
     return OPUS4DPreparationSummary(output_dir, list_path, interval_count, count, fps)
 
