@@ -31,6 +31,7 @@ class TemporalEditor(ctk.CTkToplevel):
         self.playing = False
         self.playback_job = None
         self.playback_deadline = 0.0
+        self.pingpong_position = None
 
         try:
             self._load_video()
@@ -515,7 +516,7 @@ class TemporalEditor(ctk.CTkToplevel):
 
         self.playback_mode_selector = ctk.CTkSegmentedButton(
             mode_controls,
-            values=["Directa", "Inversa"],
+            values=["Directa", "Inversa", "Ping-Pong"],
             variable=self.playback_mode_var,
             command=self._on_playback_mode_change
         )
@@ -655,6 +656,7 @@ class TemporalEditor(ctk.CTkToplevel):
 
         if not playback:
             self._pause()
+            self.pingpong_position = None
 
         index = max(
             0,
@@ -676,6 +678,19 @@ class TemporalEditor(ctk.CTkToplevel):
 
         self._draw_range()
 
+    def _pingpong_length(self):
+
+        return 2 * (self.end_frame - self.start_frame)
+
+    def _pingpong_frame(self, position):
+
+        distance = self.end_frame - self.start_frame
+
+        if position <= distance:
+            return self.start_frame + position
+
+        return self.start_frame + 2 * distance - position
+
     def _playback_bounds(self):
 
         if self.playback_mode_var.get() == "Inversa":
@@ -690,6 +705,7 @@ class TemporalEditor(ctk.CTkToplevel):
         first, _, _ = self._playback_bounds()
 
         self._show_frame(first)
+        self._refresh_summary()
 
         self.playback_status.configure(
             text=f"Modo {mode.lower()} | Reproduccion detenida",
@@ -706,7 +722,19 @@ class TemporalEditor(ctk.CTkToplevel):
 
         first, last, direction = self._playback_bounds()
 
-        if (
+        if self.playback_mode_var.get() == "Ping-Pong":
+
+            if self.pingpong_position is None:
+                self.pingpong_position = 0
+
+            self._show_frame(
+                self._pingpong_frame(
+                    self.pingpong_position
+                ),
+                playback=True
+            )
+
+        elif (
             not self.start_frame <= self.current <= self.end_frame
             or self.current == last
         ):
@@ -761,24 +789,52 @@ class TemporalEditor(ctk.CTkToplevel):
 
         try:
 
-            first, last, direction = self._playback_bounds()
+            if self.playback_mode_var.get() == "Ping-Pong":
 
-            next_frame = self.current + direction
+                next_position = self.pingpong_position + 1
 
-            if not self.start_frame <= next_frame <= self.end_frame:
+                if next_position >= self._pingpong_length():
 
-                if self.loop_var.get():
-                    next_frame = first
+                    if self.loop_var.get():
+                        next_position = 0
 
-                else:
-                    self._pause()
+                    else:
+                        self._pause()
+                        self.pingpong_position = None
 
-                    self.playback_status.configure(
-                        text="Fin del segmento",
-                        text_color="gray"
-                    )
+                        self.playback_status.configure(
+                            text="Fin del ciclo Ping-Pong",
+                            text_color="gray"
+                        )
 
-                    return
+                        return
+
+                self.pingpong_position = next_position
+
+                next_frame = self._pingpong_frame(
+                    next_position
+                )
+
+            else:
+
+                first, last, direction = self._playback_bounds()
+
+                next_frame = self.current + direction
+
+                if not self.start_frame <= next_frame <= self.end_frame:
+
+                    if self.loop_var.get():
+                        next_frame = first
+
+                    else:
+                        self._pause()
+
+                        self.playback_status.configure(
+                            text="Fin del segmento",
+                            text_color="gray"
+                        )
+
+                        return
 
             self._show_frame(
                 next_frame,
@@ -880,6 +936,12 @@ class TemporalEditor(ctk.CTkToplevel):
             )
             return False
 
+        if (
+            first != self.start_frame
+            or last != self.end_frame
+        ):
+            self.pingpong_position = None
+
         self.start_frame = first
         self.end_frame = last
 
@@ -891,12 +953,24 @@ class TemporalEditor(ctk.CTkToplevel):
         count = self.end_frame - self.start_frame + 1
         percentage = 100 * count / self.total_frames
 
+        extra = ""
+
+        if self.playback_mode_var.get() == "Ping-Pong":
+
+            cycle_count = self._pingpong_length()
+
+            extra = (
+                f"\nPing-Pong: {cycle_count} frames"
+                f"\nCiclo: {cycle_count / self.fps:.3f} s"
+            )
+
         self.summary_label.configure(
             text=(
                 f"Seleccion: F{self.start_frame}-F{self.end_frame}\n"
                 f"Frames: {count} / {self.total_frames}\n"
                 f"Duracion: {count / self.fps:.3f} s\n"
                 f"Segmento: {percentage:.2f} %"
+                f"{extra}"
             )
         )
 
