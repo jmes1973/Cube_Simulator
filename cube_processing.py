@@ -759,11 +759,15 @@ def prepare_opus4d_intervals(
     phase_distribution: str = "native",
     start_frame: int | None = None,
     end_frame: int | None = None,
+    playback_mode: str = "Directa",
 ) -> OPUS4DPreparationSummary:
     """Create experimental cyclic time-shifted AVI intervals for OPUS.
 
     Temporal source frames are repurposed as spatial slices: not true 4D anatomy.
     """
+    if playback_mode not in ("Directa", "Inversa", "Ping-Pong"):
+        raise ValueError("Modo de reproduccion no valido.")
+
     if phase_distribution not in ("native", "uniform"):
         raise ValueError("Distribucion de fases no valida.")
 
@@ -791,9 +795,14 @@ def prepare_opus4d_intervals(
         if start_frame < 0 or end_frame < start_frame:
             raise ValueError("Rango de fotogramas no valido.")
 
-        if end_frame - start_frame + 1 < interval_count:
+        source_count = end_frame - start_frame + 1
+        effective_count = source_count
+        if playback_mode == "Ping-Pong":
+            effective_count = 2 * source_count - 2
+
+        if effective_count < interval_count:
             raise ValueError(
-                "El segmento contiene menos frames que intervalos."
+                "El segmento efectivo contiene menos frames que intervalos."
             )
 
         first = start_frame
@@ -835,6 +844,15 @@ def prepare_opus4d_intervals(
                 f"dimensiones incorrectas {frame.shape}. "
                 f"Esperado: {expected_shape}."
             )
+    source_count = len(segment)
+
+    if playback_mode == "Inversa":
+        segment = segment[::-1]
+    elif playback_mode == "Ping-Pong":
+        if source_count < 2:
+            raise ValueError("Ping-Pong requiere al menos dos frames.")
+        segment = segment + segment[-2:0:-1]
+
     count = len(segment)
     if count < interval_count:
         raise RuntimeError(
@@ -860,12 +878,13 @@ def prepare_opus4d_intervals(
     with open(list_path, "w", encoding="utf-8", newline="\r\n") as file:
         file.write("\n".join(names) + "\n")
     get_logger().info(
-        "OPUS 4D prepared: path=%s intervals=%s frames_per_interval=%s fps=%s range_pct=%s-%s phase_distribution=%s range_frames=%s-%s",
+        "OPUS 4D prepared: path=%s intervals=%s frames_per_interval=%s fps=%s range_pct=%s-%s phase_distribution=%s playback_mode=%s range_frames=%s-%s",
         output_dir, interval_count, count, fps,
         start_pct if not exact_range else None,
         end_pct if not exact_range else None,
         phase_distribution,
-        first, first + count - 1
+        playback_mode,
+        first, first + source_count - 1
     )
     return OPUS4DPreparationSummary(output_dir, list_path, interval_count, count, fps)
 

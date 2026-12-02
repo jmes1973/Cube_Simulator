@@ -11,7 +11,8 @@ from tkinter import messagebox, Canvas
 class TemporalEditor(ctk.CTkToplevel):
     """Frame-accurate temporal selection for conventional videos."""
 
-    def __init__(self, parent, video_path, initial_range=None):
+    def __init__(self, parent, video_path, initial_range=None,
+                 initial_mode="Directa"):
         super().__init__(parent)
 
         self.withdraw()
@@ -21,6 +22,7 @@ class TemporalEditor(ctk.CTkToplevel):
         self.resizable(True, True)
 
         self.video_path = video_path
+        self.initial_mode = initial_mode
         self.result = None
         self.frames = []
         self.current = 0
@@ -46,7 +48,8 @@ class TemporalEditor(ctk.CTkToplevel):
                     self.current = first
 
             self._build_interface()
-            self._show_frame(self.current)
+            first, _, _ = self._playback_bounds()
+            self._show_frame(first)
 
             self.protocol("WM_DELETE_WINDOW", self._cancel)
             self.bind("<Left>", lambda e: self._step(-1))
@@ -511,7 +514,7 @@ class TemporalEditor(ctk.CTkToplevel):
         ).pack(side="left", padx=6)
 
         self.playback_mode_var = ctk.StringVar(
-            value="Directa"
+            value=self.initial_mode
         )
 
         self.playback_mode_selector = ctk.CTkSegmentedButton(
@@ -991,7 +994,8 @@ class TemporalEditor(ctk.CTkToplevel):
 
         self.result = (
             self.start_frame,
-            self.end_frame
+            self.end_frame,
+            self.playback_mode_var.get()
         )
 
         self.destroy()
@@ -1002,12 +1006,14 @@ class TemporalEditor(ctk.CTkToplevel):
         self.destroy()
 
 
-def select_temporal_range(parent, video_path, initial_range=None):
+def select_temporal_range(parent, video_path, initial_range=None,
+                          initial_mode="Directa"):
 
     editor = TemporalEditor(
         parent,
         video_path,
-        initial_range
+        initial_range,
+        initial_mode
     )
 
     parent.wait_window(editor)

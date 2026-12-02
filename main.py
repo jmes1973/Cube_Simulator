@@ -79,6 +79,7 @@ class CubeSimulator(ctk.CTk):
 
         self.video_actual = None
         self.temporal_range = None
+        self.temporal_mode = "Directa"
         self.crop_roi = None
         self.mask_rects = []
         self.mask_mode = self.cfg.get("mask_mode", "black")
@@ -559,9 +560,12 @@ class CubeSimulator(ctk.CTk):
         if active:
             first, last = self.temporal_range
             count = last - first + 1
+            if self.temporal_mode == "Ping-Pong":
+                count = 2 * count - 2
 
             self.temporal_label.configure(
-                text=f"F{first}-F{last} | {count} frames",
+                text=f"F{first}-F{last} | "
+                     f"{self.temporal_mode} | {count} frames",
                 text_color="#79D7A3"
             )
 
@@ -595,11 +599,14 @@ class CubeSimulator(ctk.CTk):
             result = select_temporal_range(
                 self,
                 self.video_actual,
-                initial_range=self.temporal_range
+                initial_range=self.temporal_range,
+                initial_mode=self.temporal_mode
             )
 
             if result is not None:
-                self.temporal_range = result
+                first, last, mode = result
+                self.temporal_range = (first, last)
+                self.temporal_mode = mode
                 self._update_temporal_controls()
                 self._refresh_status(
                     "Segmento temporal aplicado"
@@ -619,6 +626,7 @@ class CubeSimulator(ctk.CTk):
     def reset_temporal(self):
 
         self.temporal_range = None
+        self.temporal_mode = "Directa"
         self._update_temporal_controls()
         self._refresh_status(
             "Seleccion temporal restablecida"
@@ -982,6 +990,7 @@ class CubeSimulator(ctk.CTk):
 
         self.video_actual = path
         self.temporal_range = None
+        self.temporal_mode = "Directa"
         self._update_temporal_controls()
 
         if self.video_actual:
@@ -1061,12 +1070,16 @@ class CubeSimulator(ctk.CTk):
                 start_frame = None
                 end_frame = None
                 temporal_suffix = ""
+                playback_mode = "Directa"
 
                 if self.temporal_range is not None:
 
                     start_frame, end_frame = self.temporal_range
 
+                    playback_mode = self.temporal_mode
                     count = end_frame - start_frame + 1
+                    if playback_mode == "Ping-Pong":
+                        count = 2 * count - 2
 
                     if count < intervals:
                         raise ValueError(
@@ -1078,6 +1091,11 @@ class CubeSimulator(ctk.CTk):
                     temporal_suffix = (
                         f"_F{start_frame}-F{end_frame}"
                     )
+                    temporal_suffix += {
+                        "Directa": "",
+                        "Inversa": "_inversa",
+                        "Ping-Pong": "_pingpong",
+                    }[playback_mode]
 
                     start_pct = 0.0
                     end_pct = 100.0
@@ -1109,6 +1127,7 @@ class CubeSimulator(ctk.CTk):
                     phase_distribution=phase_distribution,
                     start_frame=start_frame,
                     end_frame=end_frame,
+                    playback_mode=playback_mode,
                 )
                 messagebox.showinfo(
                     "Intervalos OPUS 4D preparados",
