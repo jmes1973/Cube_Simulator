@@ -20,13 +20,19 @@ from cube_processing import (
 )
 
 from temporal_editor import select_temporal_range
+from roi_editor import select_square_roi
+from native_video_processing import (
+    probe_video,
+    crop_native,
+    scale_to_square,
+)
 
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
 MODE_PSEUDO_3D = "Pseudo 3D"
 MODE_PSEUDO_4D = "Pseudo 4D"
-MODE_ANON_AVI = "AVI anonimizado"
+MODE_ANON_AVI = "Archivo anonimizado"
 MODE_OPUS_4D = "OPUS 4D (test)"
 
 
@@ -74,6 +80,9 @@ class CubeSimulator(ctk.CTk):
         super().__init__()
         self.logger = get_logger()
         self.cfg = load_config()
+
+        if self.cfg.get("output_mode") == "AVI anonimizado":
+            self.cfg["output_mode"] = MODE_ANON_AVI
         self.title("Cube_Simulator - Pseudo 3D / Pseudo 4D")
         self.geometry("900x800")
 
@@ -279,6 +288,13 @@ class CubeSimulator(ctk.CTk):
 
         self.btn_procesar = ctk.CTkButton(self, text="6. GENERAR PSEUDO 3D (.NRRD)", command=self.iniciar_proceso, state="disabled", fg_color="green")
         self.btn_procesar.pack(pady=10)
+
+        self.btn_scale511 = ctk.CTkButton(
+            self,
+            text="7. ESCALAR ARCHIVO A 511 x 511 PX",
+            command=self.escalar_archivo_511,
+            fg_color="#226749"
+        )
 
         self.btn_reset = ctk.CTkButton(self, text="Reiniciar ROI/Mascaras", command=self.reset_anon, state="disabled", fg_color="#444444")
         self.btn_reset.pack(pady=6)
@@ -633,6 +649,15 @@ class CubeSimulator(ctk.CTk):
         )
 
     def _on_mode_change(self, selected_mode: str):
+
+        if selected_mode == MODE_ANON_AVI:
+            self.btn_scale511.pack(
+                after=self.btn_procesar,
+                pady=6
+            )
+        else:
+            self.btn_scale511.pack_forget()
+
         self.btn_roi.configure(
             text="3. ROI OPCIONAL (511x511)"
             if selected_mode == MODE_OPUS_4D
@@ -664,8 +689,12 @@ class CubeSimulator(ctk.CTk):
             self.btn_procesar.configure(text="6. PREPARAR OPUS 4D (AVI + TXT)")
             self._set_p4d_controls_state("disabled")
         elif selected_mode == MODE_ANON_AVI:
-            self.mode_hint.configure(text="AVI anonimizado: conserva los fotogramas y FPS de origen; exporta AVI con codec MJPG, sin convertir a NRRD.")
-            self.btn_procesar.configure(text="6. EXPORTAR AVI ANONIMIZADO (MJPG)")
+            self.mode_hint.configure(
+                text="Recorte nativo AVI sin relleno. Escalado proporcional opcional a 511 x 511 px."
+            )
+            self.btn_procesar.configure(
+                text="6. EXPORTAR RECORTE NATIVO (FFV1)"
+            )
             self._set_p4d_controls_state("disabled")
         else:
             self.mode_hint.configure(
@@ -824,6 +853,37 @@ class CubeSimulator(ctk.CTk):
                 pass
 
     def definir_roi(self):
+
+        if self.output_mode_var.get() == MODE_ANON_AVI:
+
+            frame = self._leer_frame_medio()
+
+            if frame is None:
+                messagebox.showerror(
+                    "Error",
+                    "No se pudo leer el fotograma."
+                )
+                return
+
+            roi = select_square_roi(
+                frame,
+                initial_roi=self.crop_roi
+            )
+
+            if roi is None:
+                return
+
+            x, y, w, h = map(int, roi)
+
+            self.crop_roi = (x, y, w, h)
+            self.mask_rects = []
+
+            self._refresh_status(
+                f"ROI nativo: {w} x {h} | X:{x} Y:{y}"
+            )
+
+            return
+
         frame = self._leer_frame_medio()
         if frame is None:
             messagebox.showerror("Error", "No se pudo leer un frame para definir el recorte.")
@@ -1039,6 +1099,160 @@ class CubeSimulator(ctk.CTk):
             "fan_angle_deg": 0.0,
         }
 
+
+    def exportar_recorte_nativo(self):
+
+        try:
+
+            if self.mask_rects:
+                raise ValueError(
+                    "El motor nativo todavia no admite mascaras."
+                )
+
+            source = self.video_actual
+
+            info = probe_video(source)
+
+            roi = self.crop_roi or (
+                0, 0, info["width"], info["height"]
+            )
+
+            base = os.path.splitext(
+                os.path.basename(source)
+            )[0]
+
+            destination = filedialog.asksaveasfilename(
+                parent=self,
+                title="Guardar recorte nativo AVI",
+                initialdir=self.OUT_DIR,
+                initialfile=base + "_ROI_FFV1.avi",
+                defaultextension=".avi",
+                filetypes=[("AVI", "*.avi")]
+            )
+
+            if not destination:
+                return
+
+            self.progressbar.set(0.1)
+            self._refresh_status("Procesando recorte nativo...")
+            self.update_idletasks()
+
+            result = crop_native(
+                source,
+                destination,
+                roi
+            )
+
+            if not result["valid"]:
+                raise RuntimeError(
+                    "La validacion del recorte no fue superada."
+                )
+
+            exported = result["exported"]
+            pixels = result["pixel_validation"]
+
+            self.progressbar.set(1.0)
+
+            messagebox.showinfo(
+                "Recorte nativo validado",
+                f"Archivo: {destination}\\n"
+                f"Resolucion: {exported['width']} x {exported['height']}\\n"
+                f"FPS: {exported['fps']:.6f}\\n"
+                f"Frames: {exported['frame_count']}\\n"
+                f"Frames identicos: {pixels['identical_frames']}\\n"
+                f"Codec: {exported['codec']}\\n\\n"
+                "Revise posibles datos del paciente visibles en la imagen."
+            )
+
+            self._refresh_status(
+                "Recorte nativo validado"
+            )
+
+        except Exception as exc:
+
+            self.progressbar.set(0)
+
+            messagebox.showerror(
+                "Error de exportacion",
+                str(exc)
+            )
+
+
+    def escalar_archivo_511(self):
+
+        try:
+
+            source = filedialog.askopenfilename(
+                parent=self,
+                title="Seleccionar AVI previamente recortado",
+                initialdir=self.OUT_DIR,
+                filetypes=[("AVI", "*.avi")]
+            )
+
+            if not source:
+                return
+
+            base = os.path.splitext(
+                os.path.basename(source)
+            )[0]
+
+            destination = filedialog.asksaveasfilename(
+                parent=self,
+                title="Guardar archivo escalado",
+                initialdir=os.path.dirname(source),
+                initialfile=base + "_511x511.avi",
+                defaultextension=".avi",
+                filetypes=[("AVI", "*.avi")]
+            )
+
+            if not destination:
+                return
+
+            self.progressbar.set(0.1)
+            self._refresh_status("Escalando a 511 x 511...")
+            self.update_idletasks()
+
+            result = scale_to_square(
+                source,
+                destination,
+                size=511
+            )
+
+            if not result["valid"]:
+                raise RuntimeError(
+                    "La validacion del escalado no fue superada."
+                )
+
+            exported = result["exported"]
+
+            self.progressbar.set(1.0)
+
+            messagebox.showinfo(
+                "Escalado validado",
+                f"Archivo: {destination}\\n"
+                f"Resolucion: 511 x 511 px\\n"
+                f"Area util: {result['useful_width']} x "
+                f"{result['useful_height']}\\n"
+                f"Interpolacion: {result['interpolation']}\\n"
+                f"FPS: {exported['fps']:.6f}\\n"
+                f"Frames: {exported['frame_count']}\\n\\n"
+                "Archivo de origen conservado."
+            )
+
+            self._refresh_status(
+                "Escalado 511 x 511 validado"
+            )
+
+        except Exception as exc:
+
+            self.progressbar.set(0)
+
+            messagebox.showerror(
+                "Error de escalado",
+                str(exc)
+            )
+
+
     def iniciar_proceso(self):
         if not self.video_actual:
             messagebox.showwarning("Atencion", "Primero carga un archivo.")
@@ -1138,7 +1352,26 @@ class CubeSimulator(ctk.CTk):
                 )
                 self._refresh_status("OPUS 4D preparado")
                 return
+            if (
+                self.output_mode_var.get() == MODE_ANON_AVI
+                and os.path.splitext(self.video_actual)[1].lower() == ".avi"
+                and not self.mask_rects
+            ):
+                self.exportar_recorte_nativo()
+                return
+
             if self.output_mode_var.get() == MODE_ANON_AVI:
+
+                proceed = messagebox.askyesno(
+                    "Exportador anterior",
+                    "El motor nativo todavia no admite este formato "
+                    "o las mascaras seleccionadas.\\n\\n"
+                    "Desea utilizar el exportador AVI MJPG anterior?"
+                )
+
+                if not proceed:
+                    return
+
                 output_path = os.path.join(self.OUT_DIR, base_sin_ext + "_anonimizado_MJPG.avi")
                 summary = export_anonymized_avi(
                     video_path=self.video_actual,
