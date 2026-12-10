@@ -1,0 +1,796 @@
+
+"""
+Cube Simulator - Spatial Sweep Editor
+Version 0.1.0
+
+Independent spatial sweep video editor.
+Stage 1: Video loading, preview and frame selection.
+"""
+
+import sys
+import tkinter as tk
+from tkinter import filedialog, messagebox
+from pathlib import Path
+from fractions import Fraction
+
+import cv2
+import customtkinter as ctk
+from PIL import Image, ImageTk
+
+from spatial_sweep_processing import probe_video
+
+
+class SpatialSweepEditor(ctk.CTk):
+
+    VERSION = "0.1.0"
+
+    def __init__(self):
+
+        super().__init__()
+
+        self.title(
+            f"Cube Simulator - Spatial Sweep Editor V{self.VERSION}"
+        )
+
+        self.geometry("1200x850")
+        self.minsize(900, 700)
+
+        self.source = None
+        self.cap = None
+        self.info = None
+
+        self.total_frames = 0
+        self.current_frame = 0
+        self.start_frame = 0
+        self.end_frame = 0
+
+        self.fps = 24.0
+
+        self.frame_bgr = None
+        self.preview_image = None
+
+        self.playing = False
+        self.play_job = None
+        self.resize_job = None
+        self.slider_updating = False
+
+        self.source_var = tk.StringVar(
+            value="Ningun video seleccionado"
+        )
+
+        self.info_var = tk.StringVar(
+            value="Resolucion: -- | Frames: -- | FPS: --"
+        )
+
+        self.frame_var = tk.StringVar(
+            value="Frame: -- / --"
+        )
+
+        self.start_var = tk.StringVar(value="0")
+        self.end_var = tk.StringVar(value="0")
+
+        self.range_var = tk.StringVar(
+            value="Frames seleccionados: --"
+        )
+
+        self.status_var = tk.StringVar(
+            value="Seleccione un video para comenzar."
+        )
+
+        self._build_interface()
+
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+    def _build_interface(self):
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        # Header
+
+        header = ctk.CTkFrame(self)
+        header.grid(
+            row=0, column=0,
+            padx=15, pady=(15, 5),
+            sticky="ew"
+        )
+
+        header.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkButton(
+            header,
+            text="Cargar video",
+            width=150,
+            command=self._open_video
+        ).grid(row=0, column=0, padx=10, pady=10)
+
+        ctk.CTkEntry(
+            header,
+            textvariable=self.source_var,
+            state="readonly"
+        ).grid(
+            row=0, column=1,
+            padx=(0, 10), pady=10,
+            sticky="ew"
+        )
+
+        # Video information
+
+        ctk.CTkLabel(
+            self,
+            textvariable=self.info_var,
+            anchor="w"
+        ).grid(
+            row=1, column=0,
+            padx=20, pady=5,
+            sticky="ew"
+        )
+
+        # Preview area
+
+        self.canvas = tk.Canvas(
+            self,
+            background="#101010",
+            highlightthickness=0
+        )
+
+        self.canvas.grid(
+            row=2, column=0,
+            padx=15, pady=5,
+            sticky="nsew"
+        )
+
+        self.canvas.bind(
+            "<Configure>",
+            self._schedule_resize
+        )
+
+        # Navigation
+
+        navigation = ctk.CTkFrame(self)
+
+        navigation.grid(
+            row=3, column=0,
+            padx=15, pady=5,
+            sticky="ew"
+        )
+
+        navigation.grid_columnconfigure(0, weight=1)
+
+        self.slider = ctk.CTkSlider(
+            navigation,
+            from_=0,
+            to=1,
+            number_of_steps=1,
+            command=self._slider_changed,
+            state="disabled"
+        )
+
+        self.slider.grid(
+            row=0, column=0,
+            padx=15, pady=(15, 5),
+            sticky="ew"
+        )
+
+        ctk.CTkLabel(
+            navigation,
+            textvariable=self.frame_var
+        ).grid(row=1, column=0, pady=5)
+
+        buttons = ctk.CTkFrame(
+            navigation,
+            fg_color="transparent"
+        )
+
+        buttons.grid(row=2, column=0, pady=(5, 10))
+
+        self.navigation_buttons = []
+
+        controls = [
+            ("|<", lambda: self._go_to_frame(0)),
+            ("-10", lambda: self._step(-10)),
+            ("-1", lambda: self._step(-1)),
+            ("Reproducir", self._toggle_playback),
+            ("+1", lambda: self._step(1)),
+            ("+10", lambda: self._step(10)),
+            (">|", self._go_to_last),
+        ]
+
+        for column, (label, command) in enumerate(controls):
+
+            button = ctk.CTkButton(
+                buttons,
+                text=label,
+                width=110 if column == 3 else 65,
+                command=command,
+                state="disabled"
+            )
+
+            button.grid(
+                row=0, column=column,
+                padx=4, pady=5
+            )
+
+            self.navigation_buttons.append(button)
+
+            if column == 3:
+                self.play_button = button
+
+        # Frame selection
+
+        selection = ctk.CTkFrame(self)
+
+        selection.grid(
+            row=4, column=0,
+            padx=15, pady=5,
+            sticky="ew"
+        )
+
+        selection.grid_columnconfigure(6, weight=1)
+
+        ctk.CTkLabel(
+            selection,
+            text="Frame inicial:"
+        ).grid(row=0, column=0, padx=10, pady=10)
+
+        self.start_entry = ctk.CTkEntry(
+            selection,
+            width=80,
+            textvariable=self.start_var
+        )
+
+        self.start_entry.grid(row=0, column=1, padx=5)
+
+        self.mark_start_button = ctk.CTkButton(
+            selection,
+            text="Marcar inicio",
+            width=120,
+            command=self._mark_start,
+            state="disabled"
+        )
+
+        self.mark_start_button.grid(
+            row=0, column=2, padx=5
+        )
+
+        ctk.CTkLabel(
+            selection,
+            text="Frame final:"
+        ).grid(row=0, column=3, padx=10)
+
+        self.end_entry = ctk.CTkEntry(
+            selection,
+            width=80,
+            textvariable=self.end_var
+        )
+
+        self.end_entry.grid(row=0, column=4, padx=5)
+
+        self.mark_end_button = ctk.CTkButton(
+            selection,
+            text="Marcar final",
+            width=120,
+            command=self._mark_end,
+            state="disabled"
+        )
+
+        self.mark_end_button.grid(
+            row=0, column=5, padx=5
+        )
+
+        self.reset_button = ctk.CTkButton(
+            selection,
+            text="Restablecer rango",
+            width=140,
+            command=self._reset_range,
+            state="disabled"
+        )
+
+        self.reset_button.grid(
+            row=0, column=6, padx=10, pady=10,
+            sticky="e"
+        )
+
+        self.start_entry.bind(
+            "<Return>", self._apply_entries
+        )
+
+        self.end_entry.bind(
+            "<Return>", self._apply_entries
+        )
+
+        ctk.CTkLabel(
+            selection,
+            textvariable=self.range_var
+        ).grid(
+            row=1, column=0,
+            columnspan=7,
+            pady=(0, 10)
+        )
+
+        # Status bar
+
+        ctk.CTkLabel(
+            self,
+            textvariable=self.status_var,
+            anchor="w"
+        ).grid(
+            row=5, column=0,
+            padx=20, pady=(5, 10),
+            sticky="ew"
+        )
+
+    def _open_video(self):
+
+        self._pause()
+
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="Seleccionar video de barrido",
+            filetypes=[
+                ("Videos", "*.avi *.mp4 *.wmv *.mov *.mkv"),
+                ("AVI", "*.avi"),
+                ("Todos los archivos", "*.*"),
+            ]
+        )
+
+        if path:
+            self._load_video(path)
+
+    def _load_video(self, path):
+
+        self._pause()
+
+        new_cap = None
+
+        try:
+
+            self.status_var.set("Analizando video...")
+            self.update_idletasks()
+
+            source = Path(path).resolve()
+
+            info = probe_video(source)
+
+            new_cap = cv2.VideoCapture(str(source))
+
+            if not new_cap.isOpened():
+                raise RuntimeError(
+                    "No se pudo abrir el video."
+                )
+
+            ok, frame = new_cap.read()
+
+            if not ok or frame is None:
+                raise RuntimeError(
+                    "No se pudo leer el primer frame."
+                )
+
+            if frame.shape[:2] != (
+                info["height"], info["width"]
+            ):
+                raise RuntimeError(
+                    "Las dimensiones decodificadas no "
+                    "coinciden con FFprobe."
+                )
+
+        except Exception as exc:
+
+            if new_cap is not None:
+                new_cap.release()
+
+            self.status_var.set("Error al cargar video.")
+
+            messagebox.showerror(
+                "Error",
+                str(exc),
+                parent=self
+            )
+
+            return
+
+        if self.cap is not None:
+            self.cap.release()
+
+        self.cap = new_cap
+        self.source = source
+        self.info = info
+
+        self.total_frames = info["frames"]
+        self.fps = float(Fraction(info["fps"]))
+
+        self.current_frame = 0
+        self.start_frame = 0
+        self.end_frame = self.total_frames - 1
+
+        self.frame_bgr = frame
+
+        self.source_var.set(str(source))
+
+        self.info_var.set(
+            f"Resolucion: {info['width']} x {info['height']} px"
+            f" | Frames: {self.total_frames}"
+            f" | FPS: {self.fps:.3f}"
+            f" | Codec: {info['codec']}"
+            f" | SAR: {info['sar']}"
+            f" | DAR: {info['dar']}"
+        )
+
+        self.slider.configure(
+            from_=0,
+            to=max(1, self.total_frames - 1),
+            number_of_steps=max(1, self.total_frames - 1),
+            state="normal"
+        )
+
+        for button in self.navigation_buttons:
+            button.configure(state="normal")
+
+        self.mark_start_button.configure(state="normal")
+        self.mark_end_button.configure(state="normal")
+        self.reset_button.configure(state="normal")
+
+        self._refresh_frame_controls()
+        self._refresh_range()
+        self._render_preview()
+
+        self.status_var.set("Video cargado correctamente.")
+
+    def _get_sar(self):
+
+        if self.info is None:
+            return 1.0
+
+        try:
+
+            sar = self.info.get("sar", "1:1")
+            numerator, denominator = sar.split(":")
+
+            ratio = float(numerator) / float(denominator)
+
+            return ratio if ratio > 0 else 1.0
+
+        except (ValueError, ZeroDivisionError, AttributeError):
+
+            return 1.0
+
+    def _render_preview(self):
+
+        if self.frame_bgr is None:
+            return
+
+        canvas_w = self.canvas.winfo_width()
+        canvas_h = self.canvas.winfo_height()
+
+        if canvas_w < 2 or canvas_h < 2:
+            return
+
+        height, width = self.frame_bgr.shape[:2]
+
+        # Respect the sample aspect ratio of the source.
+
+        display_width = width * self._get_sar()
+
+        scale = min(
+            canvas_w / display_width,
+            canvas_h / height
+        )
+
+        preview_w = max(1, round(display_width * scale))
+        preview_h = max(1, round(height * scale))
+
+        rgb = cv2.cvtColor(
+            self.frame_bgr,
+            cv2.COLOR_BGR2RGB
+        )
+
+        image = Image.fromarray(rgb)
+
+        image = image.resize(
+            (preview_w, preview_h),
+            Image.Resampling.BILINEAR
+        )
+
+        self.preview_image = ImageTk.PhotoImage(
+            image,
+            master=self.canvas
+        )
+
+        self.canvas.delete("all")
+
+        self.canvas.create_image(
+            canvas_w // 2,
+            canvas_h // 2,
+            image=self.preview_image,
+            anchor="center"
+        )
+
+    def _schedule_resize(self, event=None):
+
+        if self.resize_job is not None:
+            self.after_cancel(self.resize_job)
+
+        self.resize_job = self.after(
+            60, self._resize_preview
+        )
+
+    def _resize_preview(self):
+
+        self.resize_job = None
+        self._render_preview()
+
+    def _show_frame(self, index):
+
+        if self.cap is None:
+            return False
+
+        index = max(
+            0, min(int(index), self.total_frames - 1)
+        )
+
+        if index == self.current_frame:
+            return True
+
+        # Sequential reading when possible.
+
+        if index != self.current_frame + 1:
+
+            if not self.cap.set(
+                cv2.CAP_PROP_POS_FRAMES, index
+            ):
+                self.status_var.set(
+                    f"No se pudo posicionar el frame {index}."
+                )
+                return False
+
+        ok, frame = self.cap.read()
+
+        if not ok or frame is None:
+
+            self.status_var.set(
+                f"No se pudo leer el frame {index}."
+            )
+
+            # Restore decoder position for the current frame.
+            self.cap.set(
+                cv2.CAP_PROP_POS_FRAMES,
+                self.current_frame + 1
+            )
+
+            return False
+
+        self.current_frame = index
+        self.frame_bgr = frame
+
+        self._refresh_frame_controls()
+        self._render_preview()
+
+        return True
+
+    def _refresh_frame_controls(self):
+
+        self.slider_updating = True
+
+        try:
+            self.slider.set(self.current_frame)
+        finally:
+            self.slider_updating = False
+
+        self.frame_var.set(
+            f"Frame: {self.current_frame}"
+            f" / {self.total_frames - 1}"
+        )
+
+    def _slider_changed(self, value):
+
+        if self.slider_updating:
+            return
+
+        self._pause()
+        self._show_frame(round(value))
+
+    def _go_to_frame(self, index):
+
+        self._pause()
+        self._show_frame(index)
+
+    def _go_to_last(self):
+
+        if self.total_frames:
+            self._go_to_frame(self.total_frames - 1)
+
+    def _step(self, delta):
+
+        self._go_to_frame(
+            self.current_frame + delta
+        )
+
+    def _toggle_playback(self):
+
+        if self.playing:
+            self._pause()
+        else:
+            self._play()
+
+    def _play(self):
+
+        if self.cap is None:
+            return
+
+        if not (
+            self.start_frame <= self.current_frame
+            < self.end_frame
+        ):
+            if not self._show_frame(self.start_frame):
+                return
+
+        self.playing = True
+
+        self.play_button.configure(text="Pausar")
+
+        self._schedule_playback()
+
+    def _schedule_playback(self):
+
+        if not self.playing:
+            return
+
+        delay = max(1, round(1000 / self.fps))
+
+        self.play_job = self.after(
+            delay, self._playback_tick
+        )
+
+    def _playback_tick(self):
+
+        self.play_job = None
+
+        if not self.playing:
+            return
+
+        if self.current_frame >= self.end_frame:
+
+            self._pause()
+            return
+
+        if not self._show_frame(
+            self.current_frame + 1
+        ):
+
+            self._pause()
+            return
+
+        self._schedule_playback()
+
+    def _pause(self):
+
+        self.playing = False
+
+        if self.play_job is not None:
+
+            self.after_cancel(self.play_job)
+            self.play_job = None
+
+        self.play_button.configure(text="Reproducir")
+
+    def _mark_start(self):
+
+        if self.cap is None:
+            return
+
+        self._pause()
+
+        self.start_frame = self.current_frame
+
+        if self.end_frame < self.start_frame:
+            self.end_frame = self.start_frame
+
+        self._refresh_range()
+
+    def _mark_end(self):
+
+        if self.cap is None:
+            return
+
+        self._pause()
+
+        self.end_frame = self.current_frame
+
+        if self.start_frame > self.end_frame:
+            self.start_frame = self.end_frame
+
+        self._refresh_range()
+
+    def _apply_entries(self, event=None):
+
+        if self.cap is None:
+            return
+
+        self._pause()
+
+        try:
+
+            start = int(self.start_var.get())
+            end = int(self.end_var.get())
+
+            if not (
+                0 <= start <= end < self.total_frames
+            ):
+                raise ValueError(
+                    "Rango de frames no valido."
+                )
+
+            self.start_frame = start
+            self.end_frame = end
+
+        except ValueError as exc:
+
+            messagebox.showwarning(
+                "Rango incorrecto",
+                str(exc),
+                parent=self
+            )
+
+        self._refresh_range()
+
+    def _reset_range(self):
+
+        if self.cap is None:
+            return
+
+        self._pause()
+
+        self.start_frame = 0
+        self.end_frame = self.total_frames - 1
+
+        self._refresh_range()
+
+    def _refresh_range(self):
+
+        self.start_var.set(str(self.start_frame))
+        self.end_var.set(str(self.end_frame))
+
+        count = self.end_frame - self.start_frame + 1
+
+        duration = count / self.fps
+
+        self.range_var.set(
+            f"Frames seleccionados: {count}"
+            f" | Duracion equivalente: {duration:.3f} s"
+        )
+
+    def _close(self):
+
+        self._pause()
+
+        if self.resize_job is not None:
+            self.after_cancel(self.resize_job)
+
+        if self.cap is not None:
+            self.cap.release()
+
+        self.destroy()
+
+
+def main():
+
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("blue")
+
+    app = SpatialSweepEditor()
+
+    if len(sys.argv) > 1:
+
+        path = sys.argv[1]
+
+        app.after(
+            150,
+            lambda: app._load_video(path)
+        )
+
+    app.mainloop()
+
+
+if __name__ == "__main__":
+
+    main()
