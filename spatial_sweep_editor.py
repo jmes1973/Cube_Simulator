@@ -24,7 +24,7 @@ from roi_editor import select_square_roi
 
 class SpatialSweepEditor(ctk.CTk):
 
-    VERSION = "0.3.2"
+    VERSION = "0.3.3"
 
     def __init__(self):
 
@@ -35,7 +35,7 @@ class SpatialSweepEditor(ctk.CTk):
         )
 
         self.geometry("1200x850")
-        self.minsize(900, 700)
+        self.minsize(1050, 700)
 
         self.source = None
         self.cap = None
@@ -97,13 +97,33 @@ class SpatialSweepEditor(ctk.CTk):
     def _build_interface(self):
 
         self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(1, weight=0)
         self.grid_rowconfigure(2, weight=1)
+
+        self.tools_panel = ctk.CTkScrollableFrame(
+            self,
+            width=220,
+            corner_radius=8
+        )
+
+        self.tools_panel.grid(
+            row=2,
+            column=1,
+            padx=(0, 15),
+            pady=5,
+            sticky="nsew"
+        )
+
+        self.tools_panel.grid_columnconfigure(
+            0, weight=1
+        )
 
         # Header
 
         header = ctk.CTkFrame(self)
         header.grid(
             row=0, column=0,
+            columnspan=2,
             padx=15, pady=(15, 5),
             sticky="ew"
         )
@@ -135,6 +155,7 @@ class SpatialSweepEditor(ctk.CTk):
             anchor="w"
         ).grid(
             row=1, column=0,
+            columnspan=2,
             padx=20, pady=5,
             sticky="ew"
         )
@@ -164,6 +185,7 @@ class SpatialSweepEditor(ctk.CTk):
 
         navigation.grid(
             row=3, column=0,
+            columnspan=2,
             padx=15, pady=5,
             sticky="ew"
         )
@@ -181,21 +203,21 @@ class SpatialSweepEditor(ctk.CTk):
 
         self.slider.grid(
             row=0, column=0,
-            padx=15, pady=(15, 5),
+            padx=15, pady=(8, 2),
             sticky="ew"
         )
 
         ctk.CTkLabel(
             navigation,
             textvariable=self.frame_var
-        ).grid(row=1, column=0, pady=5)
+        ).grid(row=1, column=0, pady=1)
 
         buttons = ctk.CTkFrame(
             navigation,
             fg_color="transparent"
         )
 
-        buttons.grid(row=2, column=0, pady=(5, 10))
+        buttons.grid(row=2, column=0, pady=(1, 4))
 
         self.navigation_buttons = []
 
@@ -221,7 +243,7 @@ class SpatialSweepEditor(ctk.CTk):
 
             button.grid(
                 row=0, column=column,
-                padx=4, pady=5
+                padx=4, pady=2
             )
 
             self.navigation_buttons.append(button)
@@ -235,6 +257,7 @@ class SpatialSweepEditor(ctk.CTk):
 
         selection.grid(
             row=4, column=0,
+            columnspan=2,
             padx=15, pady=5,
             sticky="ew"
         )
@@ -329,6 +352,7 @@ class SpatialSweepEditor(ctk.CTk):
             anchor="w"
         ).grid(
             row=5, column=0,
+            columnspan=2,
             padx=20, pady=(5, 10),
             sticky="ew"
         )
@@ -482,25 +506,28 @@ class SpatialSweepEditor(ctk.CTk):
             return 1.0
 
 
+
     def _build_roi_toolbar(self):
 
-        toolbar = ctk.CTkFrame(self)
+        toolbar = ctk.CTkFrame(
+            self.tools_panel
+        )
 
         toolbar.grid(
-            row=7,
+            row=0,
             column=0,
-            padx=15,
-            pady=(0, 10),
+            padx=4,
+            pady=(4, 8),
             sticky="ew"
         )
 
         toolbar.grid_columnconfigure(
-            3, weight=1
+            0, weight=1
         )
 
         ctk.CTkLabel(
             toolbar,
-            text="RECORTE ROI",
+            text="01 - RECORTE ROI",
             font=ctk.CTkFont(
                 size=13,
                 weight="bold"
@@ -508,50 +535,51 @@ class SpatialSweepEditor(ctk.CTk):
         ).grid(
             row=0,
             column=0,
-            padx=10,
-            pady=8
+            padx=8,
+            pady=(10, 6)
         )
 
         self.roi_select_button = ctk.CTkButton(
             toolbar,
             text="Seleccionar ROI",
             command=self._select_roi,
-            width=150,
             state="disabled"
         )
 
         self.roi_select_button.grid(
-            row=0,
-            column=1,
-            padx=5,
-            pady=8
+            row=1,
+            column=0,
+            padx=8,
+            pady=4,
+            sticky="ew"
         )
 
         self.roi_reset_button = ctk.CTkButton(
             toolbar,
             text="Restablecer ROI",
             command=self._reset_roi,
-            width=150,
             state="disabled"
         )
 
         self.roi_reset_button.grid(
-            row=0,
-            column=2,
-            padx=5,
-            pady=8
+            row=2,
+            column=0,
+            padx=8,
+            pady=4,
+            sticky="ew"
         )
 
         ctk.CTkLabel(
             toolbar,
-            textvariable=self.roi_var
+            textvariable=self.roi_var,
+            wraplength=190,
+            justify="center"
         ).grid(
-            row=0,
-            column=3,
-            padx=10,
-            sticky="w"
+            row=3,
+            column=0,
+            padx=8,
+            pady=(5, 10)
         )
-
 
 
     def _remap_masks(self, old_roi, new_roi):
