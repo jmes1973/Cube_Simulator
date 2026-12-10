@@ -102,12 +102,15 @@ def export_spatial_sweep(
     masks=None,
     scale_mode="auto",
     reverse=False,
+    mask_coordinates="original",
 ):
     """
     Export a single AVI/MJPEG spatial sweep.
 
     Frame indexes are zero-based and inclusive.
-    Mask coordinates refer to the original image.
+    Mask coordinates can refer to the original image
+    or to the cropped ROI.
+    Crop is applied before black masks.
     No grayscale conversion.
     No OPUS 4D intervals.
     No ping-pong.
@@ -147,28 +150,97 @@ def export_spatial_sweep(
         f"end_frame={end_frame + 1}"
     ]
 
-    # Apply black masks in original image coordinates.
-    for rect in masks or []:
-        x, y, w, h = validate_rectangle(
-            rect, width, height
+
+    # Validate coordinate system.
+
+    if mask_coordinates not in ("original", "roi"):
+        raise ValueError(
+            "Sistema de coordenadas no valido."
         )
+
+    original_w = width
+    original_h = height
+
+    roi_x = 0
+    roi_y = 0
+
+    # Apply real spatial crop first.
+
+    if crop_roi is not None:
+
+        roi_x, roi_y, w, h = validate_rectangle(
+            crop_roi,
+            original_w,
+            original_h
+        )
+
+        filters.append(
+            f"crop={w}:{h}:{roi_x}:{roi_y}:exact=1"
+        )
+
+        width, height = w, h
+
+    # Use full-resolution chroma during masking.
+    # Final MJPEG format remains unchanged.
+
+    if masks:
+        filters.append("format=yuv444p")
+
+    applied_masks = []
+
+    # Apply masks after spatial crop.
+
+    for rect in masks or []:
+
+        if mask_coordinates == "original":
+
+            x, y, w, h = validate_rectangle(
+                rect,
+                original_w,
+                original_h
+            )
+
+            # Intersection with cropped image.
+
+            left = max(x, roi_x)
+            top = max(y, roi_y)
+
+            right = min(
+                x + w,
+                roi_x + width
+            )
+
+            bottom = min(
+                y + h,
+                roi_y + height
+            )
+
+            # Ignore masks outside the ROI.
+
+            if right <= left or bottom <= top:
+                continue
+
+            x = left - roi_x
+            y = top - roi_y
+            w = right - left
+            h = bottom - top
+
+        else:
+
+            x, y, w, h = validate_rectangle(
+                rect,
+                width,
+                height
+            )
 
         filters.append(
             f"drawbox=x={x}:y={y}:w={w}:h={h}:"
             "color=black:t=fill"
         )
 
-    # Optional real spatial crop.
-    if crop_roi is not None:
-        x, y, w, h = validate_rectangle(
-            crop_roi, width, height
+        applied_masks.append(
+            (x, y, w, h)
         )
-
-        filters.append(
-            f"crop={w}:{h}:{x}:{y}:exact=1"
-        )
-
-        width, height = w, h
 
     # Optional proportional downscaling.
     out_w, out_h = calculate_output_size(
@@ -230,7 +302,10 @@ def export_spatial_sweep(
         "original": info,
         "exported": output,
         "selected_frames": expected_frames,
-        "masks_applied": len(masks or []),
+        "masks_applied": len(applied_masks),
+        "mask_coordinates": mask_coordinates,
+        "applied_mask_rectangles": applied_masks,
+        "crop_roi": crop_roi,
         "reverse": reverse,
         "filters": filters,
         "checks": checks,
