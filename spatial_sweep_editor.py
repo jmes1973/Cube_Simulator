@@ -18,13 +18,14 @@ import customtkinter as ctk
 from PIL import Image, ImageTk
 
 from spatial_sweep_processing import probe_video
+from spatial_sweep_processing import calculate_output_size
 from spatial_sweep_masks import SpatialSweepMasks
 from roi_editor import select_square_roi
 
 
 class SpatialSweepEditor(ctk.CTk):
 
-    VERSION = "0.3.3"
+    VERSION = "0.4.0"
 
     def __init__(self):
 
@@ -86,11 +87,23 @@ class SpatialSweepEditor(ctk.CTk):
             value="Seleccione un video para comenzar."
         )
 
+        self.scale_mode_var = tk.StringVar(
+            master=self,
+            value="auto"
+        )
+
+        self.output_info_var = tk.StringVar(
+            master=self,
+            value="Seleccione un video."
+        )
+
         self._build_interface()
 
         self.mask_editor = SpatialSweepMasks(self)
 
         self._build_roi_toolbar()
+
+        self._build_output_toolbar()
 
         self.protocol("WM_DELETE_WINDOW", self._close)
 
@@ -448,6 +461,14 @@ class SpatialSweepEditor(ctk.CTk):
 
         self.mask_editor.reset_for_video()
 
+        self.output_original_radio.configure(
+            state="normal"
+        )
+
+        self.output_auto_radio.configure(
+            state="normal"
+        )
+
         self.roi_select_button.configure(
             state="normal"
         )
@@ -505,6 +526,160 @@ class SpatialSweepEditor(ctk.CTk):
 
             return 1.0
 
+
+
+
+    def _build_output_toolbar(self):
+
+        toolbar = ctk.CTkFrame(
+            self.tools_panel
+        )
+
+        toolbar.grid(
+            row=2,
+            column=0,
+            padx=4,
+            pady=(0, 8),
+            sticky="ew"
+        )
+
+        toolbar.grid_columnconfigure(
+            0, weight=1
+        )
+
+        ctk.CTkLabel(
+            toolbar,
+            text="03 - CONFIGURACION DE SALIDA",
+            wraplength=190,
+            font=ctk.CTkFont(
+                size=13,
+                weight="bold"
+            )
+        ).grid(
+            row=0,
+            column=0,
+            padx=8,
+            pady=(10, 8)
+        )
+
+        self.output_original_radio = ctk.CTkRadioButton(
+            toolbar,
+            text="Original del ROI",
+            variable=self.scale_mode_var,
+            value="original",
+            command=self._refresh_output_info,
+            state="disabled"
+        )
+
+        self.output_original_radio.grid(
+            row=1,
+            column=0,
+            padx=10,
+            pady=6,
+            sticky="w"
+        )
+
+        self.output_auto_radio = ctk.CTkRadioButton(
+            toolbar,
+            text="Automatica (max. 511 px)",
+            variable=self.scale_mode_var,
+            value="auto",
+            command=self._refresh_output_info,
+            state="disabled"
+        )
+
+        self.output_auto_radio.grid(
+            row=2,
+            column=0,
+            padx=10,
+            pady=6,
+            sticky="w"
+        )
+
+        ctk.CTkLabel(
+            toolbar,
+            textvariable=self.output_info_var,
+            justify="left",
+            anchor="w",
+            wraplength=190
+        ).grid(
+            row=3,
+            column=0,
+            padx=10,
+            pady=(8, 12),
+            sticky="ew"
+        )
+
+
+    def _get_output_dimensions(self):
+
+        if self.info is None:
+            return None
+
+        if self.crop_roi is not None:
+
+            _, _, width, height = self.crop_roi
+
+        else:
+
+            width = self.info["width"]
+            height = self.info["height"]
+
+        out_w, out_h = calculate_output_size(
+            width,
+            height,
+            self.scale_mode_var.get()
+        )
+
+        return width, height, out_w, out_h
+
+
+    def _refresh_output_info(self):
+
+        dimensions = self._get_output_dimensions()
+
+        if dimensions is None:
+
+            self.output_info_var.set(
+                "Seleccione un video."
+            )
+
+            return
+
+        width, height, out_w, out_h = dimensions
+
+        count = (
+            self.end_frame
+            - self.start_frame
+            + 1
+        )
+
+        duration = count / self.fps
+
+        reduction = 100 * (
+            1 - (out_w * out_h)
+            / (width * height)
+        )
+
+        if (width, height) == (out_w, out_h):
+
+            scaling = "Sin escalamiento"
+
+        else:
+
+            scaling = "Reduccion proporcional"
+
+        self.output_info_var.set(
+            f"Entrada: {width} x {height} px\n"
+            f"Salida: {out_w} x {out_h} px\n"
+            f"{scaling}\n"
+            f"Reduccion pixeles: {reduction:.2f}%\n"
+            f"Frames: {count}\n"
+            f"FPS: {self.fps:.3f}\n"
+            f"Duracion: {duration:.3f} s\n"
+            f"Formato: AVI/MJPEG\n"
+            f"Relleno: ninguno"
+        )
 
 
     def _build_roi_toolbar(self):
@@ -732,6 +907,8 @@ class SpatialSweepEditor(ctk.CTk):
 
             self.crop_roi = new_roi
 
+            self._refresh_output_info()
+
             self.roi_var.set(
                 f"ROI: {w} x {h} px"
                 f" | X:{x} Y:{y}"
@@ -776,6 +953,8 @@ class SpatialSweepEditor(ctk.CTk):
         )
 
         self.crop_roi = None
+
+        self._refresh_output_info()
 
         self.roi_var.set(
             "ROI: imagen original"
@@ -1120,6 +1299,8 @@ class SpatialSweepEditor(ctk.CTk):
             f"Frames seleccionados: {count}"
             f" | Duracion equivalente: {duration:.3f} s"
         )
+
+        self._refresh_output_info()
 
     def _close(self):
 
