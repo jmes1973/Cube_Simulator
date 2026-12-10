@@ -21,6 +21,13 @@ from cube_processing import (
 
 from temporal_editor import select_temporal_range
 from roi_editor import select_square_roi
+
+from native_dicom_processing import (
+    is_dicom_source,
+    probe_dicom,
+    read_dicom_middle_frame,
+    export_dicom_ffv1,
+)
 from native_video_processing import (
     probe_video,
     crop_native,
@@ -555,6 +562,9 @@ class CubeSimulator(ctk.CTk):
         available = bool(
             is_opus
             and self.video_actual
+            and not is_dicom_source(
+                self.video_actual
+            )
             and os.path.splitext(
                 self.video_actual
             )[1].lower() != ".dcm"
@@ -733,6 +743,21 @@ class CubeSimulator(ctk.CTk):
     def _leer_frame_medio(self):
         if not self.video_actual:
             return None
+        if is_dicom_source(self.video_actual):
+            try:
+                return read_dicom_middle_frame(
+                    self.video_actual
+                )
+            except Exception as exc:
+                self.logger.exception(
+                    "Error leyendo fotograma DICOM"
+                )
+                messagebox.showerror(
+                    "Error DICOM",
+                    str(exc)
+                )
+                return None
+
         return read_middle_frame(self.video_actual)
 
     def _aplicar_anonimizacion(self, frame):
@@ -1031,11 +1056,11 @@ class CubeSimulator(ctk.CTk):
             path = filedialog.askopenfilename(
                 parent=self,
                 initialdir=self.DATA_DIR,
-                title="Selecciona MP4 / AVI / DICOM",
+                title="Selecciona AVI / MP4 / WMV / DICOM",
                 filetypes=[
-                    ("Archivos Medicos", "*.mp4 *.avi *.dcm"),
+                    ("Archivos Medicos", "*.mp4 *.avi *.wmv *.dcm"),
                     ("DICOM", "*.dcm"),
-                    ("Videos", "*.mp4 *.avi"),
+                    ("Videos", "*.mp4 *.avi *.wmv"),
                     ("Todos", "*.*"),
                 ],
             )
@@ -1110,8 +1135,13 @@ class CubeSimulator(ctk.CTk):
                 )
 
             source = self.video_actual
+            dicom_source = is_dicom_source(source)
 
-            info = probe_video(source)
+            info = (
+                probe_dicom(source)
+                if dicom_source
+                else probe_video(source)
+            )
 
             roi = self.crop_roi or (
                 0, 0, info["width"], info["height"]
@@ -1137,11 +1167,22 @@ class CubeSimulator(ctk.CTk):
             self._refresh_status("Procesando recorte nativo...")
             self.update_idletasks()
 
-            result = crop_native(
-                source,
-                destination,
-                roi
-            )
+            if dicom_source:
+
+                result = export_dicom_ffv1(
+                    source,
+                    destination,
+                    roi=roi,
+                    progress_callback=self._set_progress
+                )
+
+            else:
+
+                result = crop_native(
+                    source,
+                    destination,
+                    roi
+                )
 
             if not result["valid"]:
                 raise RuntimeError(
@@ -1149,7 +1190,11 @@ class CubeSimulator(ctk.CTk):
                 )
 
             exported = result["exported"]
-            pixels = result["pixel_validation"]
+            pixels = (
+                {"identical_frames": result["identical_frames"]}
+                if dicom_source
+                else result["pixel_validation"]
+            )
 
             self.progressbar.set(1.0)
 
@@ -1262,6 +1307,43 @@ class CubeSimulator(ctk.CTk):
         base_sin_ext = os.path.splitext(nombre_base)[0]
 
         try:
+            if is_dicom_source(self.video_actual):
+
+                mode = self.output_mode_var.get()
+
+                if mode == MODE_ANON_AVI:
+
+                    if self.mask_rects:
+                        messagebox.showwarning(
+                            "Mascaras DICOM",
+                            "El motor DICOM nativo aun no admite "
+                            "mascaras. Elimine las mascaras o "
+                            "utilice un ROI que excluya los datos."
+                        )
+                        return
+
+                    self.exportar_recorte_nativo()
+                    return
+
+                if mode == MODE_OPUS_4D:
+                    messagebox.showwarning(
+                        "DICOM - OPUS 4D",
+                        "Exporte primero el DICOM como AVI FFV1 "
+                        "en el modo Archivo anonimizado. "
+                        "Luego cargue el AVI generado."
+                    )
+                    return
+
+                if os.path.splitext(
+                    self.video_actual
+                )[1].lower() != ".dcm":
+                    messagebox.showwarning(
+                        "DICOM",
+                        "Para este modo, convierta primero "
+                        "el archivo DICOM a AVI FFV1."
+                    )
+                    return
+
             if self.output_mode_var.get() == MODE_OPUS_4D:
                 intervals = int(self.opus_intervals_var.get())
 
