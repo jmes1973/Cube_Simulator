@@ -18,11 +18,13 @@ import customtkinter as ctk
 from PIL import Image, ImageTk
 
 from spatial_sweep_processing import probe_video
+from spatial_sweep_masks import SpatialSweepMasks
+from roi_editor import select_square_roi
 
 
 class SpatialSweepEditor(ctk.CTk):
 
-    VERSION = "0.1.0"
+    VERSION = "0.3.2"
 
     def __init__(self):
 
@@ -45,6 +47,13 @@ class SpatialSweepEditor(ctk.CTk):
         self.end_frame = 0
 
         self.fps = 24.0
+
+        self.crop_roi = None
+
+        self.roi_var = tk.StringVar(
+            master=self,
+            value="ROI: imagen original"
+        )
 
         self.frame_bgr = None
         self.preview_image = None
@@ -78,6 +87,10 @@ class SpatialSweepEditor(ctk.CTk):
         )
 
         self._build_interface()
+
+        self.mask_editor = SpatialSweepMasks(self)
+
+        self._build_roi_toolbar()
 
         self.protocol("WM_DELETE_WINDOW", self._close)
 
@@ -405,6 +418,20 @@ class SpatialSweepEditor(ctk.CTk):
 
         self.frame_bgr = frame
 
+        self.crop_roi = None
+
+        self.roi_var.set("ROI: imagen original")
+
+        self.mask_editor.reset_for_video()
+
+        self.roi_select_button.configure(
+            state="normal"
+        )
+
+        self.roi_reset_button.configure(
+            state="disabled"
+        )
+
         self.source_var.set(str(source))
 
         self.info_var.set(
@@ -454,6 +481,294 @@ class SpatialSweepEditor(ctk.CTk):
 
             return 1.0
 
+
+    def _build_roi_toolbar(self):
+
+        toolbar = ctk.CTkFrame(self)
+
+        toolbar.grid(
+            row=7,
+            column=0,
+            padx=15,
+            pady=(0, 10),
+            sticky="ew"
+        )
+
+        toolbar.grid_columnconfigure(
+            3, weight=1
+        )
+
+        ctk.CTkLabel(
+            toolbar,
+            text="RECORTE ROI",
+            font=ctk.CTkFont(
+                size=13,
+                weight="bold"
+            )
+        ).grid(
+            row=0,
+            column=0,
+            padx=10,
+            pady=8
+        )
+
+        self.roi_select_button = ctk.CTkButton(
+            toolbar,
+            text="Seleccionar ROI",
+            command=self._select_roi,
+            width=150,
+            state="disabled"
+        )
+
+        self.roi_select_button.grid(
+            row=0,
+            column=1,
+            padx=5,
+            pady=8
+        )
+
+        self.roi_reset_button = ctk.CTkButton(
+            toolbar,
+            text="Restablecer ROI",
+            command=self._reset_roi,
+            width=150,
+            state="disabled"
+        )
+
+        self.roi_reset_button.grid(
+            row=0,
+            column=2,
+            padx=5,
+            pady=8
+        )
+
+        ctk.CTkLabel(
+            toolbar,
+            textvariable=self.roi_var
+        ).grid(
+            row=0,
+            column=3,
+            padx=10,
+            sticky="w"
+        )
+
+
+
+    def _remap_masks(self, old_roi, new_roi):
+
+        editor = self.mask_editor
+
+        editor._cancel_drag()
+
+        source_h, source_w = (
+            self.frame_bgr.shape[:2]
+        )
+
+        old_x, old_y, _, _ = (
+            old_roi
+            if old_roi is not None
+            else (0, 0, source_w, source_h)
+        )
+
+        new_x, new_y, new_w, new_h = (
+            new_roi
+            if new_roi is not None
+            else (0, 0, source_w, source_h)
+        )
+
+        converted = []
+
+        for x, y, w, h in editor.masks:
+
+            # Coordenadas del video original.
+
+            original_x = x + old_x
+            original_y = y + old_y
+
+            # Interseccion con el nuevo ROI.
+
+            left = max(
+                original_x, new_x
+            )
+
+            top = max(
+                original_y, new_y
+            )
+
+            right = min(
+                original_x + w,
+                new_x + new_w
+            )
+
+            bottom = min(
+                original_y + h,
+                new_y + new_h
+            )
+
+            if right > left and bottom > top:
+
+                converted.append((
+                    left - new_x,
+                    top - new_y,
+                    right - left,
+                    bottom - top
+                ))
+
+        editor.masks[:] = converted
+
+        editor.selected = None
+        editor.drag = None
+        editor.draft = None
+        editor.mode = "select"
+        editor.preview = False
+
+        editor.buttons["preview"].configure(
+            text="Vista previa"
+        )
+
+        editor.canvas.configure(
+            cursor="arrow"
+        )
+
+        editor._refresh_count()
+
+
+    def get_original_masks(self):
+
+        offset_x = 0
+        offset_y = 0
+
+        if self.crop_roi is not None:
+
+            offset_x, offset_y, _, _ = (
+                self.crop_roi
+            )
+
+        return [
+            (
+                x + offset_x,
+                y + offset_y,
+                w,
+                h
+            )
+            for x, y, w, h
+            in self.mask_editor.get_masks()
+        ]
+
+
+    def get_roi_masks(self):
+
+        return self.mask_editor.get_masks()
+
+
+    def _select_roi(self):
+
+        if self.frame_bgr is None:
+            return
+
+        self._pause()
+
+        try:
+
+            roi = select_square_roi(
+                self.frame_bgr.copy()
+            )
+
+            if roi is None:
+                return
+
+            x, y, w, h = map(int, roi)
+
+            source_h, source_w = (
+                self.frame_bgr.shape[:2]
+            )
+
+            if not (
+                x >= 0
+                and y >= 0
+                and w > 0
+                and h > 0
+                and x + w <= source_w
+                and y + h <= source_h
+            ):
+                raise ValueError(
+                    "ROI fuera de los limites."
+                )
+
+            new_roi = (x, y, w, h)
+
+            self._remap_masks(
+                self.crop_roi,
+                new_roi
+            )
+
+            self.crop_roi = new_roi
+
+            self.roi_var.set(
+                f"ROI: {w} x {h} px"
+                f" | X:{x} Y:{y}"
+            )
+
+            for button in (
+                self.mask_editor.buttons.values()
+            ):
+                button.configure(state="normal")
+
+            self.canvas.configure(cursor="arrow")
+
+            self.roi_reset_button.configure(
+                state="normal"
+            )
+
+            self._render_preview()
+
+            self.status_var.set(
+                f"ROI aplicado: {w} x {h} px."
+            )
+
+        except Exception as exc:
+
+            messagebox.showerror(
+                "Error ROI",
+                str(exc),
+                parent=self
+            )
+
+
+    def _reset_roi(self):
+
+        self._pause()
+
+        if self.frame_bgr is None:
+            return
+
+        self._remap_masks(
+            self.crop_roi,
+            None
+        )
+
+        self.crop_roi = None
+
+        self.roi_var.set(
+            "ROI: imagen original"
+        )
+
+        self.roi_reset_button.configure(
+            state="disabled"
+        )
+
+        for button in (
+            self.mask_editor.buttons.values()
+        ):
+            button.configure(state="normal")
+
+        self._render_preview()
+
+        self.status_var.set(
+            "Dimensiones originales recuperadas."
+        )
+
+
     def _render_preview(self):
 
         if self.frame_bgr is None:
@@ -465,7 +780,15 @@ class SpatialSweepEditor(ctk.CTk):
         if canvas_w < 2 or canvas_h < 2:
             return
 
-        height, width = self.frame_bgr.shape[:2]
+        frame = self.frame_bgr
+
+        if self.crop_roi is not None:
+
+            x, y, w, h = self.crop_roi
+
+            frame = frame[y:y+h, x:x+w]
+
+        height, width = frame.shape[:2]
 
         # Respect the sample aspect ratio of the source.
 
@@ -480,7 +803,7 @@ class SpatialSweepEditor(ctk.CTk):
         preview_h = max(1, round(height * scale))
 
         rgb = cv2.cvtColor(
-            self.frame_bgr,
+            frame,
             cv2.COLOR_BGR2RGB
         )
 
@@ -504,6 +827,17 @@ class SpatialSweepEditor(ctk.CTk):
             image=self.preview_image,
             anchor="center"
         )
+
+        self.mask_editor.set_transform(
+            left=canvas_w // 2 - preview_w // 2,
+            top=canvas_h // 2 - preview_h // 2,
+            preview_w=preview_w,
+            preview_h=preview_h,
+            source_w=width,
+            source_h=height,
+        )
+
+        self.mask_editor.draw()
 
     def _schedule_resize(self, event=None):
 
