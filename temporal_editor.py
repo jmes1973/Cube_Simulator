@@ -113,11 +113,11 @@ class TemporalEditor(ctk.CTkToplevel):
                         interpolation=cv2.INTER_AREA
                     )
 
-                gray = cv2.cvtColor(
-                    frame, cv2.COLOR_BGR2GRAY
+                rgb = cv2.cvtColor(
+                    frame, cv2.COLOR_BGR2RGB
                 )
 
-                self.frames.append(gray)
+                self.frames.append(rgb)
 
         finally:
             cap.release()

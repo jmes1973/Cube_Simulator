@@ -217,6 +217,7 @@ def extract_processed_frames(
     mask_rects: list[tuple[int, int, int, int]],
     mask_mode: str,
     progress_callback: Callable[[float], None] | None = None,
+    preserve_color: bool = False,
 ) -> tuple[list[np.ndarray], float, float]:
     logger = get_logger()
     ext = os.path.splitext(video_path)[1].lower()
@@ -228,15 +229,24 @@ def extract_processed_frames(
         ds = pydicom.dcmread(video_path)
         spacing_xy, spacing_z = _read_spacing_from_dicom(ds)
         px = ds.pixel_array
-        seq = [px] if len(px.shape) == 2 else list(px)
+        frame_count = int(ds.get("NumberOfFrames", 1))
+        seq = [px] if frame_count == 1 else list(px)
         total = len(seq)
 
         for i, frame in enumerate(seq):
             anon = apply_anonymization(frame, crop_roi, mask_rects, mask_mode)
             if anon is None:
                 continue
-            if len(anon.shape) == 3:
-                anon = ensure_gray(anon)
+            if anon.ndim == 3:
+                if preserve_color:
+                    anon = cv2.cvtColor(
+                        anon, cv2.COLOR_RGB2BGR
+                    )
+                else:
+                    anon = cv2.cvtColor(
+                        anon, cv2.COLOR_RGB2GRAY
+                    )
+
             anon = normalize_to_uint8(anon)
             frames.append(anon)
 
@@ -256,9 +266,12 @@ def extract_processed_frames(
             anon = apply_anonymization(frame, crop_roi, mask_rects, mask_mode)
             if anon is None:
                 continue
-            gray = ensure_gray(anon)
-            gray = normalize_to_uint8(gray)
-            frames.append(gray)
+            processed = (
+                anon if preserve_color
+                else ensure_gray(anon)
+            )
+            processed = normalize_to_uint8(processed)
+            frames.append(processed)
 
             if progress_callback and i % max(1, total // 100) == 0:
                 progress_callback(i / total)
@@ -584,6 +597,7 @@ def export_anonymized_avi(
         mask_rects=mask_rects,
         mask_mode=mask_mode,
         progress_callback=progress_callback,
+        preserve_color=True,
     )
     if not frames:
         raise RuntimeError("No se encontraron fotogramas validos para exportar.")
@@ -626,17 +640,35 @@ def write_clip_odd_mjpeg(path: str, frames: list[np.ndarray], fps: float) -> Non
         raise RuntimeError(
             "Para generar AVI de 255x255 se requiere ffmpeg instalado y disponible en PATH."
         )
+    if not frames:
+        raise RuntimeError("No frames available for MJPEG")
+
     h, w = frames[0].shape[:2]
+    expected_shape = frames[0].shape
+
+    if frames[0].ndim == 2:
+        input_pixel_format = "gray"
+    elif frames[0].ndim == 3 and frames[0].shape[2] == 3:
+        input_pixel_format = "bgr24"
+    else:
+        raise ValueError("Unsupported frame format")
+
+    for frame in frames:
+        if frame.shape != expected_shape:
+            raise ValueError("Inconsistent frame dimensions")
+        if frame.dtype != np.uint8:
+            raise ValueError("MJPEG requires uint8 frames")
+
     cmd = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}",
+        "-f", "rawvideo", "-pix_fmt", input_pixel_format, "-s", f"{w}x{h}",
         "-r", str(fps), "-i", "-", "-an",
         "-c:v", "mjpeg", "-pix_fmt", "yuvj444p", "-q:v", "3", path,
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         for frame in frames:
-            if frame.shape != (h, w):
+            if frame.shape != expected_shape:
                 raise ValueError("Todos los fotogramas deben tener el mismo tamano.")
             proc.stdin.write(np.ascontiguousarray(frame).tobytes())
         proc.stdin.close()
@@ -674,7 +706,10 @@ def resize_frames_letterbox(frames: list[np.ndarray], output_size: int) -> list[
         nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
         interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
         image = cv2.resize(frame, (nw, nh), interpolation=interpolation)
-        canvas = np.zeros((output_size, output_size), dtype=np.uint8)
+        canvas_shape = (
+            output_size, output_size
+        ) + frame.shape[2:]
+        canvas = np.zeros(canvas_shape, dtype=np.uint8)
         x, y = (output_size - nw) // 2, (output_size - nh) // 2
         canvas[y:y + nh, x:x + nw] = image
         resized.append(canvas)
@@ -729,8 +764,8 @@ def extract_exact_frame_range(
                     f"Fotograma {index} invalido despues del recorte."
                 )
 
-            gray = normalize_to_uint8(ensure_gray(anon))
-            frames.append(gray)
+            processed = normalize_to_uint8(anon)
+            frames.append(processed)
 
     finally:
         cap.release()
@@ -824,7 +859,8 @@ def prepare_opus4d_intervals(
 
         frames, _, _ = extract_processed_frames(
             video_path, crop_roi, mask_rects, mask_mode,
-            progress_callback=None
+            progress_callback=None,
+            preserve_color=True
         )
 
         total = len(frames)
