@@ -8,6 +8,10 @@ Stage 1: Video loading, preview and frame selection.
 """
 
 import sys
+import threading
+import queue
+import unicodedata
+import re
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from pathlib import Path
@@ -19,13 +23,14 @@ from PIL import Image, ImageTk
 
 from spatial_sweep_processing import probe_video
 from spatial_sweep_processing import calculate_output_size
+from spatial_sweep_processing import export_spatial_sweep
 from spatial_sweep_masks import SpatialSweepMasks
 from roi_editor import select_square_roi
 
 
 class SpatialSweepEditor(ctk.CTk):
 
-    VERSION = "0.4.0"
+    VERSION = "0.4.1"
 
     def __init__(self):
 
@@ -96,6 +101,10 @@ class SpatialSweepEditor(ctk.CTk):
             master=self,
             value="Seleccione un video."
         )
+
+        self.exporting = False
+        self.export_queue = queue.Queue()
+        self.export_window = None
 
         self._build_interface()
 
@@ -469,6 +478,10 @@ class SpatialSweepEditor(ctk.CTk):
             state="normal"
         )
 
+        self.export_button.configure(
+            state="normal"
+        )
+
         self.roi_select_button.configure(
             state="normal"
         )
@@ -609,6 +622,377 @@ class SpatialSweepEditor(ctk.CTk):
             pady=(8, 12),
             sticky="ew"
         )
+
+
+
+        self.export_button = ctk.CTkButton(
+            toolbar,
+            text="Exportar AVI/MJPEG",
+            command=self._export_video,
+            state="disabled",
+            height=36
+        )
+
+        self.export_button.grid(
+            row=4,
+            column=0,
+            padx=8,
+            pady=(0, 12),
+            sticky="ew"
+        )
+
+
+
+    def _suggest_export_filename(self):
+
+        _, _, out_w, out_h = (
+            self._get_output_dimensions()
+        )
+
+        name = unicodedata.normalize(
+            "NFKD",
+            self.source.stem
+        )
+
+        name = name.encode(
+            "ascii", "ignore"
+        ).decode("ascii")
+
+        name = re.sub(
+            r"[^A-Za-z0-9_-]+",
+            "_",
+            name
+        ).strip("_")
+
+        if not name:
+            name = "Video"
+
+        return (
+            f"{name}_Spatial_"
+            f"{out_w}x{out_h}_"
+            f"F{self.start_frame}-"
+            f"F{self.end_frame}.avi"
+        )
+
+
+    def _export_video(self):
+
+        if self.source is None:
+            return
+
+        if self.exporting:
+            return
+
+        self._pause()
+
+        destination = filedialog.asksaveasfilename(
+            parent=self,
+            title="Exportar barrido espacial",
+            initialdir=str(self.source.parent),
+            initialfile=self._suggest_export_filename(),
+            defaultextension=".avi",
+            filetypes=[
+                ("Video AVI/MJPEG", "*.avi")
+            ]
+        )
+
+        if not destination:
+            return
+
+        destination = Path(destination).resolve()
+
+        if destination == self.source.resolve():
+
+            messagebox.showerror(
+                "Exportacion",
+                "No se puede sobrescribir el video original.",
+                parent=self
+            )
+
+            return
+
+        if destination.exists():
+
+            messagebox.showerror(
+                "Exportacion",
+                "El archivo ya existe. Seleccione otro nombre.",
+                parent=self
+            )
+
+            return
+
+        if destination.suffix.lower() != ".avi":
+
+            messagebox.showerror(
+                "Exportacion",
+                "La extension debe ser AVI.",
+                parent=self
+            )
+
+            return
+
+        if not re.fullmatch(
+            r"[A-Za-z0-9_-]+",
+            destination.stem
+        ):
+
+            messagebox.showerror(
+                "Nombre incompatible",
+                "Utilice letras sin tildes, numeros, "
+                "guiones o guiones bajos.",
+                parent=self
+            )
+
+            return
+
+        # Snapshot de todos los parametros.
+        # No acceder a widgets desde el hilo FFmpeg.
+
+        parameters = {
+            "source": str(self.source),
+            "destination": str(destination),
+            "start_frame": int(self.start_frame),
+            "end_frame": int(self.end_frame),
+            "crop_roi": (
+                tuple(self.crop_roi)
+                if self.crop_roi is not None
+                else None
+            ),
+            "masks": [
+                tuple(rect)
+                for rect in self.get_roi_masks()
+            ],
+            "scale_mode": self.scale_mode_var.get(),
+            "reverse": False,
+            "mask_coordinates": "roi",
+        }
+
+        self.exporting = True
+
+        self.export_button.configure(
+            state="disabled"
+        )
+
+        self.status_var.set(
+            "Exportando video AVI/MJPEG..."
+        )
+
+        self._show_export_progress()
+
+        worker = threading.Thread(
+            target=self._export_worker,
+            args=(parameters,),
+            daemon=False
+        )
+
+        try:
+
+            worker.start()
+
+        except Exception as exc:
+
+            self.export_queue.put(
+                ("error", str(exc))
+            )
+
+        self.after(
+            150,
+            self._poll_export_result
+        )
+
+
+    def _show_export_progress(self):
+
+        window = ctk.CTkToplevel(self)
+
+        self.export_window = window
+
+        window.title("Exportando barrido espacial")
+        window.geometry("440x210")
+        window.resizable(False, False)
+        window.transient(self)
+
+        window.protocol(
+            "WM_DELETE_WINDOW",
+            lambda: None
+        )
+
+        ctk.CTkLabel(
+            window,
+            text="Procesando video AVI/MJPEG",
+            font=ctk.CTkFont(
+                size=17,
+                weight="bold"
+            )
+        ).pack(
+            pady=(25, 12)
+        )
+
+        ctk.CTkLabel(
+            window,
+            text=(
+                "Aplicando rango, ROI, mascaras "
+                "y resolucion de salida."
+            ),
+            wraplength=380
+        ).pack(
+            padx=20,
+            pady=5
+        )
+
+        self.export_progress = ctk.CTkProgressBar(
+            window,
+            width=350,
+            mode="indeterminate"
+        )
+
+        self.export_progress.pack(
+            pady=15
+        )
+
+        self.export_progress.start()
+
+        ctk.CTkLabel(
+            window,
+            text="Espere hasta finalizar el procesamiento."
+        ).pack(
+            pady=5
+        )
+
+        window.update_idletasks()
+        window.grab_set()
+
+
+    def _export_worker(self, parameters):
+
+        try:
+
+            result = export_spatial_sweep(
+                **parameters
+            )
+
+            self.export_queue.put(
+                ("success", result)
+            )
+
+        except Exception as exc:
+
+            self.export_queue.put(
+                ("error", str(exc))
+            )
+
+
+    def _poll_export_result(self):
+
+        try:
+
+            status, payload = (
+                self.export_queue.get_nowait()
+            )
+
+        except queue.Empty:
+
+            self.after(
+                150,
+                self._poll_export_result
+            )
+
+            return
+
+        self.exporting = False
+
+        if self.export_window is not None:
+
+            self.export_progress.stop()
+
+            self.export_window.grab_release()
+
+            self.export_window.destroy()
+
+            self.export_window = None
+
+        self.export_button.configure(
+            state="normal"
+        )
+
+        if status == "error":
+
+            self.status_var.set(
+                "Error durante la exportacion."
+            )
+
+            messagebox.showerror(
+                "Error de exportacion",
+                payload,
+                parent=self
+            )
+
+            return
+
+        self._show_export_result(payload)
+
+
+    def _show_export_result(self, result):
+
+        output = result["exported"]
+
+        checks = result["checks"]
+
+        passed = sum(
+            bool(value)
+            for value in checks.values()
+        )
+
+        total = len(checks)
+
+        report = (
+            f"Archivo: {Path(result['destination']).name}\n\n"
+            f"Resolucion: {output['width']} x "
+            f"{output['height']} px\n"
+            f"Frames: {output['frames']}\n"
+            f"FPS: {output['fps']}\n"
+            f"Codec: {output['codec']}\n"
+            f"FourCC: {output['fourcc']}\n"
+            f"SAR: {output['sar']}\n"
+            f"DAR: {output['dar']}\n"
+            f"Mascaras: {result['masks_applied']}\n"
+            f"Comprobaciones: {passed}/{total}\n\n"
+            f"Destino:\n{result['destination']}"
+        )
+
+        print(report)
+
+        if result["validated"]:
+
+            self.status_var.set(
+                "Exportacion AVI/MJPEG completada."
+            )
+
+            messagebox.showinfo(
+                "Exportacion satisfactoria",
+                report,
+                parent=self
+            )
+
+        else:
+
+            failed = [
+                name
+                for name, value in checks.items()
+                if not value
+            ]
+
+            self.status_var.set(
+                "Exportacion con advertencias."
+            )
+
+            messagebox.showwarning(
+                "Validacion incompleta",
+                report
+                + "\n\nComprobaciones fallidas: "
+                + ", ".join(failed),
+                parent=self
+            )
 
 
     def _get_output_dimensions(self):
@@ -1303,6 +1687,16 @@ class SpatialSweepEditor(ctk.CTk):
         self._refresh_output_info()
 
     def _close(self):
+
+        if self.exporting:
+
+            messagebox.showwarning(
+                "Exportacion en curso",
+                "Espere hasta finalizar la exportacion.",
+                parent=self.export_window or self
+            )
+
+            return
 
         self._pause()
 
