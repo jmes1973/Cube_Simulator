@@ -1,6 +1,9 @@
 import json
 import os
 import traceback
+import sys
+import subprocess
+from pathlib import Path
 
 import customtkinter as ctk
 import cv2
@@ -90,9 +93,10 @@ class CubeSimulator(ctk.CTk):
 
         if self.cfg.get("output_mode") == "AVI anonimizado":
             self.cfg["output_mode"] = MODE_ANON_AVI
-        self.title("Cube_Simulator - Pseudo 3D / Pseudo 4D")
+        self.title("Cube Simulator - OPUS 4D / Spatial Sweep")
         self.geometry("900x800")
 
+        self.spatial_sweep_process = None
         self.video_actual = None
         self.temporal_range = None
         self.temporal_mode = "Directa"
@@ -118,6 +122,19 @@ class CubeSimulator(ctk.CTk):
 
         self.label_titulo = ctk.CTkLabel(self, text="CUBE SIMULATOR", font=("Roboto", 28, "bold"))
         self.label_titulo.pack(pady=(18, 8))
+
+        self.btn_spatial_sweep = ctk.CTkButton(
+            self,
+            text="ABRIR SPATIAL SWEEP EDITOR",
+            command=self.abrir_spatial_sweep,
+            fg_color="#226749",
+            hover_color="#184F38",
+            width=300,
+            height=36,
+            font=("Roboto", 14, "bold")
+        )
+
+        self.btn_spatial_sweep.pack(pady=(2, 8))
 
         self.mode_frame = ctk.CTkFrame(self)
         self.mode_frame.pack(padx=18, pady=6, fill="x")
@@ -611,6 +628,53 @@ class CubeSimulator(ctk.CTk):
             self.temporal_label.configure(
                 text="Rango porcentual",
                 text_color="gray"
+            )
+
+    def abrir_spatial_sweep(self):
+
+        try:
+
+            if (
+                self.spatial_sweep_process is not None
+                and self.spatial_sweep_process.poll() is None
+            ):
+                messagebox.showinfo(
+                    "Spatial Sweep Editor",
+                    "El editor ya se encuentra abierto.",
+                    parent=self
+                )
+                return
+
+            editor_path = (
+                Path(__file__).resolve().parent
+                / "spatial_sweep_editor.py"
+            )
+
+            if not editor_path.is_file():
+                raise FileNotFoundError(
+                    f"No se encontro el editor: {editor_path}"
+                )
+
+            self.spatial_sweep_process = subprocess.Popen(
+                [sys.executable, str(editor_path)],
+                cwd=str(editor_path.parent)
+            )
+
+            self.logger.info(
+                "Spatial Sweep Editor iniciado. PID: %s",
+                self.spatial_sweep_process.pid
+            )
+
+        except Exception as exc:
+
+            self.logger.exception(
+                "Error al abrir Spatial Sweep Editor"
+            )
+
+            messagebox.showerror(
+                "Spatial Sweep Editor",
+                str(exc),
+                parent=self
             )
 
     def abrir_editor_temporal(self):
